@@ -173,7 +173,7 @@ export function GameScreen({ game, round }: GameScreenProps) {
               )}
             </ul>
             <div className="mt-6 flex items-center justify-center gap-2 pb-2 text-sm text-muted">
-              <Spinner /> Siguiente ronda…
+              <Spinner /> {round.index + 1 < round.total ? "Siguiente ronda…" : "Resultados…"}
             </div>
           </div>
         </div>

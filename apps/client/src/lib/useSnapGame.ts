@@ -21,6 +21,7 @@ export interface CurrentRound {
   index: number;
   total: number;
   item: MediaItem;
+  /** Fin de la ronda en el reloj de este dispositivo. */
   targetTs: number;
   isOwner: boolean;
 }
@@ -28,31 +29,93 @@ export interface CurrentRound {
 interface AckFailure {
   ok: false;
   message: string;
+  /** La conexión se cortó antes de la respuesta: se puede reintentar. */
+  dropped?: boolean;
 }
 
-const ACK_TIMEOUT_MS = 20_000;
+/** 20 MB por datos móviles pueden tardar más de un minuto. */
+const ACK_TIMEOUT_MS = 120_000;
+const REJOIN_TIMEOUT_MS = 30_000;
+const UPLOAD_ATTEMPTS = 4;
+/** Tope de espera al recuperar la partida tras recargar la página. */
+const RESTORE_TIMEOUT_MS = 8_000;
+const SESSION_KEY = "snap.session";
+
+interface Session {
+  code: string;
+  playerId: string;
+  token: string;
+}
+
+/** `sessionStorage`: sobrevive a una recarga, pero cada pestaña es un jugador. */
+function loadSession(): Session | null {
+  try {
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? "null");
+    if (typeof parsed !== "object" || parsed === null) return null;
+    if (!("code" in parsed && "playerId" in parsed && "token" in parsed)) return null;
+    const { code, playerId, token } = parsed;
+    if (typeof code !== "string" || typeof playerId !== "string" || typeof token !== "string") {
+      return null;
+    }
+    return { code, playerId, token };
+  } catch {
+    return null;
+  }
+}
+
+function saveSession(session: Session | null): void {
+  try {
+    if (session === null) sessionStorage.removeItem(SESSION_KEY);
+    else sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // sin acceso a sessionStorage → solo se pierde la recuperación al recargar
+  }
+}
 
 /**
  * Envía un evento con ACK y resuelve también si el servidor no contesta: sin
  * esto, una subida quedaría esperando para siempre y la UI bloqueada.
  */
 function sendWithAck<T extends { ok: boolean }>(
+  socket: GameSocket,
   send: (ack: (result: T) => void) => void,
 ): Promise<T | AckFailure> {
   return new Promise((resolve) => {
-    const timer = window.setTimeout(() => {
-      resolve({ ok: false, message: "La subida tardó demasiado. Inténtalo de nuevo." });
-    }, ACK_TIMEOUT_MS);
-    send((result) => {
+    const finish = (result: T | AckFailure) => {
       window.clearTimeout(timer);
+      socket.off("disconnect", onDrop);
       resolve(result);
-    });
+    };
+    const onDrop = () => finish({ ok: false, dropped: true, message: "Se cortó la conexión" });
+    const timer = window.setTimeout(
+      () => finish({ ok: false, message: "La subida tardó demasiado. Inténtalo de nuevo." }),
+      ACK_TIMEOUT_MS,
+    );
+    socket.on("disconnect", onDrop);
+    send(finish);
   });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+/** Descarga el siguiente medio en la pausa: con rondas de 5 s, cargar es perder. */
+function preload(item: MediaItem): void {
+  if (item.kind === "photo") {
+    new Image().src = item.url;
+    return;
+  }
+  fetch(item.url)
+    .then((response) => response.blob())
+    .catch(() => undefined);
 }
 
 export interface SnapGame {
   socket: GameSocket;
   connected: boolean;
+  /** Recuperando la partida guardada tras recargar la página. */
+  restoring: boolean;
   myId: string | null;
   room: RoomState | null;
   pool: MediaItem[] | null;
@@ -110,6 +173,12 @@ export function useSnapGame(): SnapGame {
   const socket = socketRef.current;
 
   const [connected, setConnected] = useState(socket.connected);
+  const sessionRef = useRef<Session | null | undefined>(undefined);
+  if (sessionRef.current === undefined) sessionRef.current = loadSession();
+  const [restoring, setRestoring] = useState(sessionRef.current !== null);
+  /** El servidor ya nos reconoce en la sala con el socket actual. */
+  const joinedRef = useRef(false);
+  const uploadRun = useRef(0);
   const [myId, setMyId] = useState<string | null>(null);
   const [room, setRoom] = useState<RoomState | null>(null);
   const [pool, setPool] = useState<MediaItem[] | null>(null);
@@ -126,11 +195,9 @@ export function useSnapGame(): SnapGame {
   const [guestAvatar, setGuestAvatarState] = useState(loadGuestAvatar);
   const errorTimer = useRef<number | null>(null);
   const prevPhaseRef = useRef<string | null>(null);
-  const roomRef = useRef<RoomState | null>(null);
   const myIdRef = useRef<string | null>(null);
   const guestNameRef = useRef(guestName);
   const guestAvatarRef = useRef(guestAvatar);
-  roomRef.current = room;
   myIdRef.current = myId;
   guestNameRef.current = guestName;
   guestAvatarRef.current = guestAvatar;
@@ -142,21 +209,64 @@ export function useSnapGame(): SnapGame {
     errorTimer.current = window.setTimeout(() => setError(null), 5_000);
   }, []);
 
+  /** Olvida la sala en este dispositivo y vuelve a la portada. */
+  const resetRoom = useCallback(() => {
+    sessionRef.current = null;
+    saveSession(null);
+    joinedRef.current = false;
+    uploadRun.current += 1;
+    prevPhaseRef.current = null;
+    myIdRef.current = null;
+    setRestoring(false);
+    setMyId(null);
+    setRoom(null);
+    setPool(null);
+    setPoolLoading(false);
+    setUploadProgress(null);
+    setRound(null);
+    setReveal(null);
+    setResult(null);
+  }, []);
+
   useEffect(() => {
+    const credentials: { playerId: string; token: string } = { playerId: "", token: "" };
     const onConnect = () => {
       setConnected(true);
-      if (roomRef.current !== null && myIdRef.current !== null) {
-        socket.emit(EV.joinRoom, {
-          code: roomRef.current.code,
-          name: guestNameRef.current,
+      const session = sessionRef.current;
+      if (session === null || session === undefined) return;
+      socket.emit(
+        EV.joinRoom,
+        {
+          code: session.code,
+          name: guestNameRef.current || "Jugador",
           avatar: guestAvatarRef.current,
-          playerId: myIdRef.current,
-        });
-      }
+          playerId: session.playerId,
+          token: session.token,
+        },
+        (ack) => {
+          if (ack.ok || sessionRef.current !== session) return;
+          resetRoom();
+          showError(`No se pudo volver a la sala: ${ack.message}`);
+        },
+      );
     };
-    const onDisconnect = () => setConnected(false);
-    const onYourId = (payload: { playerId: string }) => setMyId(payload.playerId);
+    const onDisconnect = () => {
+      joinedRef.current = false;
+      setConnected(false);
+    };
+    const onYourId = (payload: { playerId: string; token: string }) => {
+      credentials.playerId = payload.playerId;
+      credentials.token = payload.token;
+      myIdRef.current = payload.playerId;
+      joinedRef.current = true;
+      setMyId(payload.playerId);
+    };
     const onRoomState = (payload: RoomState) => {
+      // Al salir puede quedar un estado en camino: sin sitio en la sala, se ignora.
+      if (!joinedRef.current) return;
+      sessionRef.current = { code: payload.code, ...credentials };
+      saveSession(sessionRef.current);
+      setRestoring(false);
       const prevPhase = prevPhaseRef.current;
       prevPhaseRef.current = payload.phase;
       setRoom(payload);
@@ -164,8 +274,13 @@ export function useSnapGame(): SnapGame {
       if (payload.phase === "pools" && prevPhase !== "pools") {
         setPool(null);
         setPoolLoading(true);
+        setResult(null);
       }
-      if (payload.phase === "results") {
+      if (payload.phase !== "pools") {
+        uploadRun.current += 1;
+        setUploadProgress(null);
+      }
+      if (payload.phase !== "playing") {
         setRound(null);
         setReveal(null);
       }
@@ -179,16 +294,15 @@ export function useSnapGame(): SnapGame {
       index: number;
       totalRounds: number;
       item: MediaItem;
-      targetTs: number;
-      ownerId: string;
+      remainingMs: number;
     }) => {
       setReveal(null);
       setRound({
         index: payload.index,
         total: payload.totalRounds,
         item: payload.item,
-        targetTs: payload.targetTs,
-        isOwner: payload.ownerId === myIdRef.current,
+        targetTs: Date.now() + payload.remainingMs,
+        isOwner: false,
       });
     };
     const onYouAreOwner = (payload: { index: number }) => {
@@ -196,7 +310,10 @@ export function useSnapGame(): SnapGame {
         prev !== null && prev.index === payload.index ? { ...prev, isOwner: true } : prev,
       );
     };
-    const onRoundReveal = (payload: RoundRevealPayload) => setReveal(payload);
+    const onRoundReveal = (payload: RoundRevealPayload) => {
+      setReveal(payload);
+      if (payload.nextItem !== undefined) preload(payload.nextItem);
+    };
     const onGameResult = (payload: GameResultPayload) => setResult(payload);
     const onError = (payload: { message: string }) => {
       showError(payload.message);
@@ -226,7 +343,13 @@ export function useSnapGame(): SnapGame {
       socket.off(EV.gameResult, onGameResult);
       socket.off(EV.error, onError);
     };
-  }, [socket, showError]);
+  }, [socket, showError, resetRoom]);
+
+  useEffect(() => {
+    if (!restoring) return;
+    const timer = window.setTimeout(() => setRestoring(false), RESTORE_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [restoring]);
 
   useEffect(() => {
     return () => {
@@ -247,7 +370,6 @@ export function useSnapGame(): SnapGame {
 
   const createRoom = useCallback(
     (name: string, avatar: string, config: RoomConfig) => {
-      if (!socket.connected) socket.connect();
       socket.emit(EV.createRoom, { name, avatar, config });
     },
     [socket],
@@ -255,14 +377,11 @@ export function useSnapGame(): SnapGame {
 
   const joinRoom = useCallback(
     (code: string, name: string, avatar: string) => {
-      if (!socket.connected) socket.connect();
-      socket.emit(EV.joinRoom, {
-        code: code.trim().toUpperCase(),
-        name,
-        avatar,
+      socket.emit(EV.joinRoom, { code: code.trim().toUpperCase(), name, avatar }, (ack) => {
+        if (!ack.ok) showError(ack.message);
       });
     },
-    [socket],
+    [socket, showError],
   );
 
   const startGame = useCallback(() => socket.emit(EV.startGame), [socket]);
@@ -274,28 +393,43 @@ export function useSnapGame(): SnapGame {
   // memoria del servidor no depende del tamaño del pool.
   const uploadPool = useCallback(
     (items: UploadedItem[]) => {
+      uploadRun.current += 1;
+      const run = uploadRun.current;
+      const stale = () => uploadRun.current !== run;
+      const fail = (message: string) => {
+        setUploadProgress(null);
+        showError(message);
+      };
+      /** Reintenta si se corta la conexión; el servidor guarda lo ya subido. */
+      const send = async <T extends { ok: boolean }>(
+        emit: (ack: (result: T) => void) => void,
+      ): Promise<T | AckFailure> => {
+        for (let attempt = 1; ; attempt += 1) {
+          const deadline = Date.now() + REJOIN_TIMEOUT_MS;
+          while (!joinedRef.current && Date.now() < deadline && !stale()) await sleep(250);
+          if (stale() || !joinedRef.current) {
+            return { ok: false, message: "Sin conexión: no se pudo completar la subida" };
+          }
+          const result = await sendWithAck<T>(socket, emit);
+          if (!("dropped" in result) || attempt >= UPLOAD_ATTEMPTS) return result;
+        }
+      };
       setUploadProgress({ sent: 0, total: items.length });
       void (async () => {
         for (let index = 0; index < items.length; index += 1) {
           const item = items[index];
           if (item === undefined) continue;
-          const result = await sendWithAck<UploadItemAck>((ack) => {
+          const result = await send<UploadItemAck>((ack) => {
             socket.emit(EV.uploadItem, { index, item }, ack);
           });
-          if (!result.ok) {
-            setUploadProgress(null);
-            showError(result.message);
-            return;
-          }
+          if (stale()) return;
+          if (!result.ok) return fail(result.message);
           setUploadProgress({ sent: index + 1, total: items.length });
         }
-        const finished = await sendWithAck<FinishPoolAck>((ack) => {
+        const finished = await send<FinishPoolAck>((ack) => {
           socket.emit(EV.finishPool, ack);
         });
-        if (!finished.ok) {
-          setUploadProgress(null);
-          showError(finished.message);
-        }
+        if (!stale() && !finished.ok) fail(finished.message);
       })();
     },
     [socket, showError],
@@ -311,22 +445,17 @@ export function useSnapGame(): SnapGame {
   );
 
   const leaveRoom = useCallback(() => {
-    socket.disconnect();
-    setMyId(null);
-    setRoom(null);
-    setPool(null);
-    setPoolLoading(false);
-    setUploadProgress(null);
-    setRound(null);
-    setReveal(null);
-    setResult(null);
-  }, [socket]);
+    // Sin cerrar el socket: desconectado no se podría crear ni entrar en otra sala.
+    if (socket.connected) socket.emit(EV.leaveRoom);
+    resetRoom();
+  }, [socket, resetRoom]);
 
   const clearError = useCallback(() => setError(null), []);
 
   return {
     socket,
     connected,
+    restoring,
     myId,
     room,
     pool,

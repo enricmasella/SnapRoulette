@@ -7,6 +7,7 @@ import type { GameMode, MediaItem, UploadedItem } from "@snaproulette/shared";
 import { Lightbox } from "../components/Lightbox";
 import { MediaTile } from "../components/MediaTile";
 import { Button, Logo, Spinner } from "../components/ui";
+import { fileToUploadedItem } from "../lib/media";
 import { usePhotoPool } from "../lib/usePhotoPool";
 import type { SnapGame } from "../lib/useSnapGame";
 
@@ -22,98 +23,6 @@ interface PreviewItem {
   kind: UploadedItem["kind"];
   url: string;
   thumbUrl?: string;
-}
-
-function isHeic(file: File): boolean {
-  return (
-    file.type === "image/heic" ||
-    file.type === "image/heif" ||
-    /\.heic$/i.test(file.name) ||
-    /\.heif$/i.test(file.name)
-  );
-}
-
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") resolve(reader.result);
-      else reject(new Error("No se pudo leer el archivo"));
-    };
-    reader.onerror = () => reject(new Error("No se pudo leer el archivo"));
-    reader.readAsDataURL(blob);
-  });
-}
-
-function videoThumbnail(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file);
-    const video = document.createElement("video");
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = "metadata";
-    video.src = objectUrl;
-    const cleanup = () => URL.revokeObjectURL(objectUrl);
-    video.onloadeddata = () => {
-      try {
-        video.currentTime = 0.1;
-      } catch {
-        // algunos navegadores lanzan al buscar antes de tener metadata
-      }
-    };
-    video.onseeked = () => {
-      try {
-        if (video.videoWidth === 0 || video.videoHeight === 0) {
-          throw new Error("vídeo sin dimensiones");
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        const ctx = canvas.getContext("2d");
-        if (ctx === null) throw new Error("sin contexto de canvas");
-        ctx.drawImage(video, 0, 0);
-        cleanup();
-        resolve(canvas.toDataURL("image/jpeg", 0.6));
-      } catch (error) {
-        cleanup();
-        reject(error instanceof Error ? error : new Error("No se pudo generar la miniatura"));
-      }
-    };
-    video.onerror = () => {
-      cleanup();
-      reject(new Error(`No se pudo generar la miniatura de ${file.name}`));
-    };
-  });
-}
-
-async function fileToUploadedItem(file: File): Promise<UploadedItem> {
-  const isVideo = file.type.startsWith("video/");
-  const kind = isVideo ? "video" : "photo";
-  let data: string;
-  if (isHeic(file)) {
-    try {
-      // Import dinámico: heic2any pesa ~2,7 MB y solo se usa si el usuario
-      // elige un HEIC. Estático inflaba el bundle inicial (447 KB gzip).
-      const { default: heic2any } = await import("heic2any");
-      const converted = await heic2any({ blob: file, toType: "image/jpeg", quality: 0.8 });
-      const blob = Array.isArray(converted) ? converted[0] : converted;
-      if (blob === undefined) throw new Error("conversión vacía");
-      data = await blobToDataUrl(blob);
-    } catch {
-      throw new Error(`No se pudo convertir ${file.name} (HEIC). Prueba con otro archivo.`);
-    }
-  } else {
-    data = await blobToDataUrl(file);
-  }
-  let thumbData: string | undefined;
-  if (isVideo) {
-    thumbData = await videoThumbnail(file);
-  }
-  return {
-    kind,
-    data,
-    ...(thumbData !== undefined ? { thumbData } : {}),
-  };
 }
 
 function toPreviewItem(item: UploadedItem, file: File | undefined, index: number): PreviewItem {
@@ -148,41 +57,50 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
   const [preview, setPreview] = useState<PreviewItem[] | null>(null);
   const [converting, setConverting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
-  const [localError, setLocalError] = useState<string | null>(null);
+  /** Ya hay un pool subido, pero el jugador quiere preparar otro. */
+  const [changing, setChanging] = useState(false);
 
   const mode: GameMode = room?.config.mode ?? "mixed";
-  const required = room === null ? 0 : poolSizeFor(room.config.rounds, room.players.length);
+  const required =
+    room === null ? 0 : (room.poolSize ?? poolSizeFor(room.config.rounds, room.players.length));
   const photoPool = usePhotoPool({ size: required, accept: ACCEPT_BY_MODE[mode], mode });
+  const { status, selected, discard } = photoPool;
 
   const previewMedia = useMemo(() => (preview ?? []).map((item) => toMediaItem(item)), [preview]);
 
   useEffect(() => {
-    if (photoPool.status !== "ready") return;
-    const files = photoPool.selected;
-    let cancelled = false;
-    setConverting(true);
-    const convert = async (): Promise<void> => {
-      const items = await Promise.all(files.map(fileToUploadedItem));
-      if (cancelled) return;
-      setPreview(items.map((item, index) => toPreviewItem(item, files[index], index)));
-      setConverting(false);
-    };
-    convert().catch((error: unknown) => {
-      if (cancelled) return;
+    if (status !== "ready" && status !== "partial") {
       setPreview(null);
       setConverting(false);
-      setLocalError(
-        error instanceof Error ? error.message : "No se pudieron procesar los archivos",
-      );
-    });
+      return;
+    }
+    let cancelled = false;
+    setConverting(true);
+    // De una en una: doce fotos de móvil descomprimidas a la vez agotan la memoria.
+    const convert = async (): Promise<void> => {
+      const items: PreviewItem[] = [];
+      for (const [index, file] of selected.entries()) {
+        try {
+          items.push(toPreviewItem(await fileToUploadedItem(file), file, index));
+        } catch {
+          if (!cancelled) discard(file, `No se pudo abrir ${file.name}, así que no entra.`);
+          return;
+        }
+        if (cancelled) return;
+      }
+      setPreview(items);
+      setConverting(false);
+    };
+    void convert();
     return () => {
       cancelled = true;
     };
-  }, [photoPool.status, photoPool.selected]);
+  }, [status, selected, discard]);
 
   useEffect(() => {
-    if (pool !== null) setSubmitting(false);
+    if (pool === null) return;
+    setSubmitting(false);
+    setChanging(false);
   }, [pool]);
 
   // Si la subida falla (ACK con error o timeout), el hook emite errorId y la
@@ -190,7 +108,6 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
   useEffect(() => {
     if (game.errorId === 0) return;
     setSubmitting(false);
-    setSubmitted(false);
   }, [game.errorId]);
 
   if (room === null) return null;
@@ -205,31 +122,26 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
         ? "vídeos"
         : "fotos o vídeos";
   const busyCopy =
-    photoPool.status === "granting"
-      ? "Pidiendo acceso a tus fotos…"
-      : photoPool.status === "reading"
+    status === "granting"
+      ? "Elige una carpeta…"
+      : status === "reading"
         ? "Cargando tus fotos…"
         : "Preparando tu pool…";
+  const missing = Math.max(0, required - photoPool.allFiles.length);
+  const hasSpare = photoPool.allFiles.length > required;
+  const uploaded = pool !== null && !changing && !submitting;
+  const pending = room.players.filter((p) => !p.poolReady).map((p) => p.name);
 
   const onFallbackFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    setLocalError(null);
     photoPool.ingest(files);
   };
 
   const enterWithPool = () => {
-    if (preview === null || submitting || converting) return;
-    setLocalError(null);
+    if (preview === null || preview.length < required || submitting || converting) return;
     setSubmitting(true);
-    setSubmitted(true);
     game.uploadPool(preview.map(toUploadedItem));
-  };
-
-  const changeMind = async () => {
-    setLocalError(null);
-    setSubmitted(false);
-    await photoPool.grant();
   };
 
   return (
@@ -253,32 +165,27 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
       <section>
         <h2 className="font-display text-lg font-semibold">Tu pool</h2>
         <p className="text-sm text-muted">
-          {submitted
-            ? "Se subirán a la partida y podrán caer en las rondas."
-            : preview !== null
-              ? `Tu pool de ${required} ${modeNoun}. Todavía no se ha subido nada: cuando te gusten, entra con ellas.`
-              : `Da acceso a tus fotos y elegiremos ${required} ${modeNoun} de tu galería al azar.`}
+          {uploaded || submitting
+            ? "Estas podrán caer en las rondas."
+            : status === "partial"
+              ? `Llevas ${photoPool.allFiles.length} de ${required} ${modeNoun}.`
+              : preview !== null
+                ? `Tu pool de ${required} ${modeNoun}. Todavía no se ha subido nada: cuando te gusten, entra con ellas.`
+                : `Elige al menos ${required} ${modeNoun} de tu galería.`}
         </p>
       </section>
 
-      {!submitted ? (
-        photoPool.status === "denied" ? (
-          <section className="flex flex-col items-center gap-4 py-8">
-            <p className="text-center text-base font-semibold text-danger">😔 No hay permisos</p>
-            <p className="text-center text-sm text-muted">
-              Necesitamos acceso a tus {modeNoun} para poder jugar. Haz click en el botón para
-              volver a intentarlo.
-            </p>
-            <div className="flex w-full flex-col gap-3">
-              <Button onClick={photoPool.grant} className="w-full">
-                🔄 Clicka aquí para dar acceso a tu galería
-              </Button>
-              <Button variant="ghost" onClick={photoPool.openFolderPicker} className="w-full">
-                📁 O elige una carpeta
-              </Button>
-            </div>
-          </section>
-        ) : photoPool.status === "granting" || photoPool.status === "reading" ? (
+      {submitting ? (
+        <section className="flex flex-col items-center gap-3 py-10">
+          <Spinner />
+          <p className="text-sm text-muted">
+            {game.uploadProgress === null
+              ? "Subiendo tu pool…"
+              : `Subiendo ${game.uploadProgress.sent} de ${game.uploadProgress.total}…`}
+          </p>
+        </section>
+      ) : !uploaded ? (
+        status === "granting" || status === "reading" || (converting && preview === null) ? (
           <section className="flex flex-col items-center gap-3 py-10">
             <Spinner />
             <p className="text-sm text-muted">{busyCopy}</p>
@@ -289,76 +196,88 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
               {previewMedia.map((item, index) => (
                 <div key={item.id} className="relative">
                   <MediaTile item={item} onClick={() => setLightboxItem(item)} />
-                  <button
-                    type="button"
-                    aria-label="Cambiar esta foto"
-                    disabled={converting}
-                    onClick={() => photoPool.rerollOne(index)}
-                    className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-full bg-surface-2 text-ink shadow disabled:opacity-40"
-                  >
-                    🎲
-                  </button>
+                  {hasSpare && (
+                    <button
+                      type="button"
+                      aria-label="Cambiar esta foto"
+                      disabled={converting}
+                      onClick={() => photoPool.rerollOne(index)}
+                      className="absolute right-2 top-2 flex h-11 w-11 items-center justify-center rounded-full bg-surface-2 text-ink shadow disabled:opacity-40"
+                    >
+                      🎲
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
 
             <section className="mt-auto flex flex-col gap-2 pb-2">
+              {photoPool.notice !== null && (
+                <p className="text-center text-sm text-danger">{photoPool.notice}</p>
+              )}
+              {missing > 0 ? (
+                <Button onClick={photoPool.openFilesPicker} disabled={converting}>
+                  {missing === 1 ? "Añadir 1 más" : `Añadir ${missing} más`}
+                </Button>
+              ) : (
+                <Button onClick={enterWithPool} disabled={converting || !game.connected}>
+                  Entrar con estas
+                </Button>
+              )}
               <div className="flex gap-2">
+                {hasSpare && (
+                  <Button
+                    variant="ghost"
+                    className="flex-1 !px-3"
+                    onClick={photoPool.rerollAll}
+                    disabled={converting}
+                  >
+                    🎲 Otras
+                  </Button>
+                )}
+                {missing === 0 && (
+                  <Button
+                    variant="ghost"
+                    className="flex-1 !px-3"
+                    onClick={photoPool.openFilesPicker}
+                    disabled={converting}
+                  >
+                    Añadir más
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
-                  className="flex-1"
-                  onClick={photoPool.rerollAll}
+                  className="flex-1 !px-3"
+                  onClick={photoPool.reset}
                   disabled={converting}
                 >
-                  🎲 Otras fotos
-                </Button>
-                <Button
-                  className="flex-1"
-                  onClick={enterWithPool}
-                  disabled={submitting || converting}
-                >
-                  Entrar con esa
+                  Vaciar
                 </Button>
               </div>
-              {localError !== null && (
-                <p className="text-center text-sm text-danger">{localError}</p>
-              )}
             </section>
           </>
-        ) : converting ? (
-          <section className="flex flex-col items-center gap-3 py-10">
-            <Spinner />
-            <p className="text-sm text-muted">{busyCopy}</p>
-          </section>
         ) : (
           <section className="flex flex-col items-center gap-4 py-8">
             <div className="flex w-full flex-col gap-3">
-              <Button onClick={photoPool.grant} className="w-full">
-                📸 Conectar galería de fotos
+              <Button onClick={photoPool.openFilesPicker} className="w-full">
+                📸 Elegir de la galería
               </Button>
               <Button variant="ghost" onClick={photoPool.openFolderPicker} className="w-full">
                 📁 O elegir una carpeta
               </Button>
             </div>
             <p className="text-center text-xs text-muted">
-              Selecciona fotos de tu galería para jugar (como en Photo Roulette). Elegiremos{" "}
-              {required} {modeNoun} al azar. Solo se suben las que aceptes.
+              Si eliges más de {required}, sortearemos cuáles entran. Las fotos se reducen y se les
+              quita la ubicación antes de subirlas.
             </p>
             {photoPool.error !== null && (
               <p className="text-center text-sm text-danger">{photoPool.error}</p>
             )}
-            {localError !== null && <p className="text-center text-sm text-danger">{localError}</p>}
+            {photoPool.notice !== null && (
+              <p className="text-center text-sm text-danger">{photoPool.notice}</p>
+            )}
           </section>
         )
-      ) : pool === null ? (
-        <section className="flex flex-col items-center gap-3 py-10">
-          <Spinner />
-          <p className="text-sm text-muted">
-            {game.uploadProgress === null
-              ? "Subiendo tu pool…"
-              : `Subiendo ${game.uploadProgress.sent} de ${game.uploadProgress.total}…`}
-          </p>
-        </section>
       ) : (
         <>
           <div className="grid grid-cols-2 gap-2" aria-label="Tu pool">
@@ -370,12 +289,17 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
           <section className="mt-auto flex flex-col gap-2 pb-2">
             {iAmReady && (
               <p className="text-center text-sm font-medium text-lime">
-                ✓ Pool aceptada. Esperando a los demás…
+                ✓ Pool aceptada. Esperando a {pending.join(", ")}…
               </p>
             )}
             <div className="flex gap-2">
-              <Button variant="ghost" className="flex-1" onClick={changeMind} disabled={iAmReady}>
-                Cambiar de opinión
+              <Button
+                variant="ghost"
+                className="flex-1"
+                onClick={() => setChanging(true)}
+                disabled={iAmReady}
+              >
+                Cambiar
               </Button>
               <Button className="flex-1" onClick={game.acceptPool} disabled={iAmReady}>
                 Aceptar pool
@@ -383,7 +307,7 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
             </div>
             {!iAmReady && (
               <p className="text-center text-xs text-muted">
-                Si no te gusta, vuelve a sortear otras fotos; cuando te guste, acepta.
+                Cuando aceptes ya no podrás cambiarlas.
               </p>
             )}
           </section>

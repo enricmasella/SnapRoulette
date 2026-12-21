@@ -9,12 +9,22 @@ export function MediaTile({ item, onClick }: { item: MediaItem; onClick: () => v
       aria-label={isVideo ? "Ver vídeo" : "Ver foto"}
       className="relative aspect-square w-full overflow-hidden rounded-xl border border-line bg-surface-2"
     >
-      <img
-        src={item.thumbUrl ?? item.url}
-        alt=""
-        loading="lazy"
-        className="h-full w-full object-cover"
-      />
+      {isVideo && item.thumbUrl === undefined ? (
+        <video
+          src={item.url}
+          muted
+          playsInline
+          preload="metadata"
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <img
+          src={item.thumbUrl ?? item.url}
+          alt=""
+          loading="lazy"
+          className="h-full w-full object-cover"
+        />
+      )}
       {isVideo && (
         <span
           aria-hidden="true"

@@ -12,6 +12,7 @@ import {
   type RoomPhase,
   type RoomState,
   type RoundRevealPayload,
+  type RoundStartPayload,
   type SetRoundDurationPayload,
   type UploadItemPayload,
   type UploadedItem,
@@ -23,7 +24,7 @@ import type { Server } from "socket.io";
 
 import { OWNER_BONUS, type RoundItem, buildRounds, scoreFor } from "../game/logic.js";
 import { detectMediaType, getMimeType } from "../media/sniff.js";
-import type { MediaStore } from "../media/store.js";
+import { type MediaStore, MediaStoreFullError, type StoredMediaRef } from "../media/store.js";
 import { randomInt } from "../util/random.js";
 
 export class RoomError extends Error {
@@ -37,7 +38,12 @@ type GameServer = Server<ClientToServerEvents, ServerToClientEvents>;
 type GameSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
 
 interface ServerPlayer extends Player {
+  /** Secreto para reconectar; nunca sale en `room_state`. */
+  token: string;
   socketId: string;
+  socket: GameSocket;
+  /** Margen tras una desconexión; `null` si está conectado o ya ha vencido. */
+  expiryTimer: NodeJS.Timeout | null;
   pool: MediaItem[] | null;
   /** Pool en construcción: una posición por archivo, con huecos hasta completarlo. */
   poolDraft: (MediaItem | null)[];
@@ -51,12 +57,18 @@ interface GuessEntry {
 interface Room {
   code: string;
   hostId: string;
+  /** Quien creó la sala: recupera el puesto de host si vuelve. */
+  creatorId: string;
   config: RoomConfig;
   phase: RoomPhase;
   players: Map<string, ServerPlayer>;
   rounds: RoundItem[];
   roundIndex: number;
   roundTargetTs: number;
+  /** La ronda actual ya se ha revelado y estamos en la pausa. */
+  roundRevealed: boolean;
+  poolSize: number;
+  result: GameResultPayload | null;
   roundGuesses: Map<string, GuessEntry>;
   roundTimer: NodeJS.Timeout | null;
   gapTimer: NodeJS.Timeout | null;
@@ -65,6 +77,9 @@ interface Room {
 const MAX_PLAYERS = 10;
 const MAX_ROOMS = 100;
 const ROUND_GAP_MS = 3_000;
+/** En el lobby no se bloquea a nadie; en pools los demás están esperando. */
+const LOBBY_GRACE_MS = 180_000;
+const GRACE_MS = 60_000;
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH = 5;
 
@@ -112,12 +127,16 @@ export class RoomManager {
     const room: Room = {
       code,
       hostId: player.id,
+      creatorId: player.id,
       config: input.config,
       phase: "lobby",
       players: new Map([[player.id, player]]),
       rounds: [],
       roundIndex: 0,
       roundTargetTs: 0,
+      roundRevealed: false,
+      poolSize: 0,
+      result: null,
       roundGuesses: new Map(),
       roundTimer: null,
       gapTimer: null,
@@ -125,7 +144,7 @@ export class RoomManager {
     this.rooms.set(code, room);
     this.socketRoom.set(socket.id, code);
     socket.join(code);
-    socket.emit("your_id", { playerId: player.id });
+    socket.emit("your_id", { playerId: player.id, token: player.token });
     this.broadcastState(room);
   }
 
@@ -136,43 +155,17 @@ export class RoomManager {
     const room = this.rooms.get(input.code);
     if (room === undefined) throw new RoomError("Sala no encontrada");
 
-    // Reconexión: buscar jugador por id (si viene informado) o por nombre desconectado
-    const existing = [...room.players.values()].find(
-      (p) =>
-        (input.playerId !== undefined && p.id === input.playerId) ||
-        (!p.connected && p.name.trim().toLowerCase() === input.name.trim().toLowerCase()),
-    );
+    // Reconexión: con el token se recupera el sitio aunque el servidor aún no
+    // haya visto caer el socket anterior; por nombre, solo si está desconectado.
+    const players = [...room.players.values()];
+    const existing =
+      players.find((p) => p.id === input.playerId && p.token === input.token) ??
+      players.find(
+        (p) => !p.connected && p.name.trim().toLowerCase() === input.name.trim().toLowerCase(),
+      );
 
     if (existing !== undefined) {
-      if (existing.socketId !== undefined) {
-        this.socketRoom.delete(existing.socketId);
-      }
-      existing.connected = true;
-      existing.socketId = socket.id;
-      this.socketRoom.set(socket.id, room.code);
-      socket.join(room.code);
-      socket.emit("your_id", { playerId: existing.id });
-      this.broadcastState(room);
-      if (room.phase === "pools") {
-        if (existing.pool !== null) {
-          socket.emit("your_pool", { items: existing.pool });
-        }
-      }
-      if (room.phase === "playing") {
-        const currentRound = room.rounds[room.roundIndex];
-        if (currentRound !== undefined) {
-          socket.emit("round_start", {
-            index: room.roundIndex,
-            totalRounds: room.rounds.length,
-            item: currentRound.item,
-            targetTs: room.roundTargetTs,
-            ownerId: currentRound.ownerId,
-          });
-          if (currentRound.ownerId === existing.id) {
-            socket.emit("you_are_owner", { index: room.roundIndex });
-          }
-        }
-      }
+      this.reconnect(room, existing, socket);
       return;
     }
 
@@ -185,52 +178,32 @@ export class RoomManager {
     room.players.set(player.id, player);
     this.socketRoom.set(socket.id, room.code);
     socket.join(room.code);
-    socket.emit("your_id", { playerId: player.id });
+    socket.emit("your_id", { playerId: player.id, token: player.token });
     this.broadcastState(room);
   }
 
   /**
-   * El socket se ha ido. En lobby/pools se elimina al jugador; en partida se
-   * marca como desconectado para no romper la ronda en curso. En ambos casos la
-   * sala se destruye cuando no queda nadie conectado, para no dejar salas ni
-   * medios huérfanos ocupando `MAX_ROOMS`.
+   * El socket se ha caído. El jugador conserva su sitio durante un margen: en el
+   * móvil basta con cambiar de app (p. ej. para mandar el código por WhatsApp)
+   * para que el navegador corte la conexión.
    */
   leave(socketId: string): void {
-    const code = this.socketRoom.get(socketId);
-    this.socketRoom.delete(socketId);
-    const room = code === undefined ? undefined : this.rooms.get(code);
-    if (room === undefined) return;
-    const player = [...room.players.values()].find((p) => p.socketId === socketId);
-    if (player === undefined) return;
+    const found = this.detach(socketId);
+    if (found === null) return;
+    const { room, player } = found;
+    this.scheduleExpiry(room, player);
+    this.afterDeparture(room);
+  }
 
-    if (room.phase === "lobby" || room.phase === "pools") {
-      if (room.phase === "lobby") {
-        // En lobby, eliminar al jugador completamente.
-        this.releasePool(player);
-        room.players.delete(player.id);
-      } else {
-        // En pools, marcar desconectado para permitir reconexión.
-        // No eliminamos al jugador porque puede estar subiendo archivos.
-        player.connected = false;
-        this.releaseDraft(player);
-      }
-      this.promoteHost(room);
-      if (!this.hasConnectedPlayers(room)) {
-        this.destroy(room);
-        return;
-      }
-      this.broadcastState(room);
-      this.tryStartGame(room);
-      return;
-    }
-
-    player.connected = false;
-    this.promoteHost(room);
-    if (!this.hasConnectedPlayers(room)) {
-      this.destroy(room);
-      return;
-    }
-    this.broadcastState(room);
+  /** El jugador pulsa "Salir": se libera su sitio sin esperar ningún margen. */
+  exit(socket: GameSocket): void {
+    const found = this.detach(socket.id);
+    if (found === null) return;
+    const { room, player } = found;
+    socket.leave(room.code);
+    // En partida sigue en el mapa: sus fotos y puntos forman parte de las rondas.
+    if (room.phase === "lobby" || room.phase === "pools") this.removePlayer(room, player);
+    this.afterDeparture(room);
   }
 
   /** Host: lobby → pools. Cada jugador sube sus propios archivos. */
@@ -240,8 +213,10 @@ export class RoomManager {
     const { room, player } = found;
     if (player.id !== room.hostId) throw new RoomError("Solo el host puede empezar");
     if (room.phase !== "lobby") throw new RoomError("La partida ya ha empezado");
-    if (room.players.size < 2) throw new RoomError("Necesitas al menos 2 jugadores");
-    room.phase = "pools";
+    if (this.connectedPlayers(room).length < 2) {
+      throw new RoomError("Necesitas al menos 2 jugadores");
+    }
+    this.enterPools(room);
     this.broadcastState(room);
   }
 
@@ -271,7 +246,7 @@ export class RoomManager {
     if (player.pool !== null && player.poolReady) {
       throw new RoomError("Ya has aceptado tu pool");
     }
-    const required = poolSizeFor(room.config.rounds, room.players.size);
+    const required = room.poolSize;
     if (payload.index >= required) throw new RoomError("Ese archivo no entra en tu pool");
 
     const item = this.storeUploadedItem(room, payload.item);
@@ -294,7 +269,7 @@ export class RoomManager {
     if (player.pool !== null && player.poolReady) {
       throw new RoomError("Ya has aceptado tu pool");
     }
-    const required = poolSizeFor(room.config.rounds, room.players.size);
+    const required = room.poolSize;
     const items: MediaItem[] = [];
     for (let index = 0; index < required; index += 1) {
       const item = player.poolDraft[index];
@@ -326,7 +301,9 @@ export class RoomManager {
     const found = this.resolve(socket.id);
     if (found === null) throw new RoomError("No estás en una sala");
     const { room, player } = found;
-    if (room.phase !== "playing") throw new RoomError("No es el momento de adivinar");
+    if (room.phase !== "playing" || room.roundRevealed) {
+      throw new RoomError("No es el momento de adivinar");
+    }
     if (payload.roundIndex !== room.roundIndex) throw new RoomError("Esa ronda ya ha pasado");
     const round = room.rounds[room.roundIndex];
     if (round === undefined) throw new RoomError("La partida está acabando");
@@ -341,14 +318,7 @@ export class RoomManager {
     );
     room.roundGuesses.set(player.id, { guessedId: payload.guessedPlayerId, points });
 
-    // Si todos los jugadores elegibles ya han votado, cerramos la ronda con feedback visual
-    const eligibleVoters = [...room.players.values()].filter((p) => p.connected);
-    if (eligibleVoters.length > 0 && room.roundGuesses.size >= eligibleVoters.length) {
-      if (room.roundTimer !== null) {
-        clearTimeout(room.roundTimer);
-        room.roundTimer = setTimeout(() => this.endRound(room), 400);
-      }
-    }
+    this.closeRoundIfAllVoted(room);
   }
 
   /** Host, en results: vuelve a la fase pools; cada jugador vuelve a subir archivos. */
@@ -358,8 +328,8 @@ export class RoomManager {
     const { room, player } = found;
     if (player.id !== room.hostId) throw new RoomError("Solo el host puede empezar de nuevo");
     if (room.phase !== "results") throw new RoomError("La partida no ha terminado");
-    room.phase = "pools";
     room.rounds = [];
+    room.result = null;
     room.roundIndex = 0;
     room.roundGuesses.clear();
     // Los medios de la partida anterior ya no se usan: liberarlos antes de
@@ -368,18 +338,136 @@ export class RoomManager {
     // Quien se fue durante la partida no vuelve a la revancha: si se quedara en
     // el mapa, la sala no podría destruirse cuando el resto se desconecte.
     for (const p of [...room.players.values()]) {
-      if (p.connected) continue;
-      room.players.delete(p.id);
-      if (this.socketRoom.get(p.socketId) === room.code) {
-        this.socketRoom.delete(p.socketId);
-      }
+      if (!p.connected) this.removePlayer(room, p);
     }
     for (const p of room.players.values()) {
       p.score = 0;
-      p.pool = null;
       p.poolReady = false;
     }
+    // Sin rivales no hay revancha: al lobby, donde pueden entrar otros.
+    if (room.players.size < 2) room.phase = "lobby";
+    else this.enterPools(room);
     this.broadcastState(room);
+  }
+
+  // ── conexión y salida ──────────────────────────────────────────────────────
+
+  private reconnect(room: Room, player: ServerPlayer, socket: GameSocket): void {
+    if (player.socketId !== socket.id) {
+      this.socketRoom.delete(player.socketId);
+      player.socket.leave(room.code);
+    }
+    this.clearExpiry(player);
+    player.connected = true;
+    player.socketId = socket.id;
+    player.socket = socket;
+    this.socketRoom.set(socket.id, room.code);
+    if (player.id === room.creatorId) this.setHost(room, player);
+    this.promoteHost(room);
+    socket.join(room.code);
+    socket.emit("your_id", { playerId: player.id, token: player.token });
+    this.broadcastState(room);
+
+    if (room.phase === "pools" && player.pool !== null) {
+      socket.emit("your_pool", { items: player.pool });
+    }
+    if (room.phase === "playing" && !room.roundRevealed) {
+      const round = room.rounds[room.roundIndex];
+      if (round === undefined) return;
+      socket.emit("round_start", this.roundStartPayload(room, round));
+      if (round.ownerId === player.id) {
+        socket.emit("you_are_owner", { index: room.roundIndex });
+      }
+    }
+    if (room.phase === "results" && room.result !== null) {
+      socket.emit("game_result", room.result);
+    }
+  }
+
+  /** Desvincula un socket de su jugador, sin sacar al jugador de la sala. */
+  private detach(socketId: string): { room: Room; player: ServerPlayer } | null {
+    const found = this.socketRoom.has(socketId) ? this.resolve(socketId) : null;
+    this.socketRoom.delete(socketId);
+    if (found !== null) found.player.connected = false;
+    return found;
+  }
+
+  private scheduleExpiry(room: Room, player: ServerPlayer): void {
+    this.clearExpiry(player);
+    player.expiryTimer = setTimeout(
+      () => {
+        player.expiryTimer = null;
+        if (room.phase === "lobby" || room.phase === "pools") this.removePlayer(room, player);
+        this.afterDeparture(room);
+      },
+      room.phase === "lobby" ? LOBBY_GRACE_MS : GRACE_MS,
+    );
+  }
+
+  private clearExpiry(player: ServerPlayer): void {
+    if (player.expiryTimer !== null) clearTimeout(player.expiryTimer);
+    player.expiryTimer = null;
+  }
+
+  private removePlayer(room: Room, player: ServerPlayer): void {
+    this.clearExpiry(player);
+    this.releasePool(player);
+    room.players.delete(player.id);
+    if (this.socketRoom.get(player.socketId) === room.code) {
+      this.socketRoom.delete(player.socketId);
+    }
+  }
+
+  /** Recoloca la sala cuando alguien se va: host, votos, arranque o cierre. */
+  private afterDeparture(room: Room): void {
+    const alive = [...room.players.values()].some((p) => p.connected || p.expiryTimer !== null);
+    if (!alive) {
+      this.destroy(room);
+      return;
+    }
+    this.promoteHost(room);
+    if (room.phase === "pools" && room.players.size < 2) {
+      for (const p of room.players.values()) {
+        this.releasePool(p);
+        p.poolReady = false;
+      }
+      room.phase = "lobby";
+      this.io.to(room.code).emit("error", { message: "Los demás se han ido: vuelves al lobby" });
+    }
+    this.broadcastState(room);
+    this.tryStartGame(room);
+    this.closeRoundIfAllVoted(room);
+  }
+
+  private enterPools(room: Room): void {
+    room.phase = "pools";
+    // Congelado: si alguien se va a mitad, a los demás no les cambia la cuenta.
+    room.poolSize = poolSizeFor(room.config.rounds, room.players.size);
+    for (const p of room.players.values()) {
+      if (!p.connected) this.scheduleExpiry(room, p);
+    }
+  }
+
+  private connectedPlayers(room: Room): ServerPlayer[] {
+    return [...room.players.values()].filter((p) => p.connected);
+  }
+
+  /** Si ya han votado todos los conectados, cierra la ronda sin agotar el tiempo. */
+  private closeRoundIfAllVoted(room: Room): void {
+    if (room.phase !== "playing" || room.roundRevealed || room.roundTimer === null) return;
+    const voters = this.connectedPlayers(room);
+    if (voters.length === 0 || !voters.every((p) => room.roundGuesses.has(p.id))) return;
+    clearTimeout(room.roundTimer);
+    room.roundTimer = setTimeout(() => this.endRound(room), 400);
+  }
+
+  private roundStartPayload(room: Room, round: RoundItem): RoundStartPayload {
+    return {
+      index: room.roundIndex,
+      totalRounds: room.rounds.length,
+      item: round.item,
+      remainingMs: Math.max(0, room.roundTargetTs - Date.now()),
+    };
   }
 
   // ── privado ────────────────────────────────────────────────────────────────
@@ -398,7 +486,10 @@ export class RoomManager {
       connected: true,
       poolReady: false,
       score: 0,
+      token: randomUUID(),
       socketId: socket.id,
+      socket,
+      expiryTimer: null,
       pool: null,
       poolDraft: [],
     };
@@ -440,7 +531,13 @@ export class RoomManager {
     if (uploaded.thumbData !== undefined) {
       thumb = decodeDataUrl(uploaded.thumbData).buffer;
     }
-    const stored = this.store.add(buffer, realContentType, thumb);
+    let stored: StoredMediaRef;
+    try {
+      stored = this.store.add(buffer, realContentType, thumb);
+    } catch (error) {
+      if (!(error instanceof MediaStoreFullError)) throw error;
+      throw new RoomError("El servidor está lleno ahora mismo, prueba con archivos más ligeros");
+    }
     return {
       id: stored.id,
       kind: uploaded.kind,
@@ -460,15 +557,6 @@ export class RoomManager {
     player.poolDraft = [];
   }
 
-  /** Libera solo el borrador no confirmado (poolDraft) de un jugador. */
-  private releaseDraft(player: ServerPlayer): void {
-    const ids = player.poolDraft.flatMap((item) =>
-      item === null || item === undefined ? [] : [item.id],
-    );
-    if (ids.length > 0) this.store.removeMany(ids);
-    player.poolDraft = [];
-  }
-
   private pickCode(): string {
     let code = "";
     do {
@@ -482,9 +570,10 @@ export class RoomManager {
 
   private tryStartGame(room: Room): void {
     if (room.phase !== "pools") return;
-    if (room.players.size < 2) return;
+    if (this.connectedPlayers(room).length < 2) return;
+    // Quien ya aceptó y se ha caído no bloquea: sus fotos están en el servidor.
     const all = [...room.players.values()];
-    const allReady = all.every((p) => p.connected && p.pool !== null && p.poolReady);
+    const allReady = all.every((p) => p.pool !== null && p.poolReady);
     if (!allReady) return;
     const pools = new Map(all.map((p) => [p.id, p.pool ?? []]));
     room.rounds = buildRounds(pools, room.config.rounds);
@@ -510,14 +599,9 @@ export class RoomManager {
       return;
     }
     room.roundTargetTs = Date.now() + room.config.roundDurationMs;
+    room.roundRevealed = false;
     room.roundGuesses = new Map();
-    this.io.to(room.code).emit("round_start", {
-      index: room.roundIndex,
-      totalRounds: room.rounds.length,
-      item: round.item,
-      targetTs: room.roundTargetTs,
-      ownerId: round.ownerId,
-    });
+    this.io.to(room.code).emit("round_start", this.roundStartPayload(room, round));
     const owner = room.players.get(round.ownerId);
     if (owner !== undefined) {
       this.io.to(owner.socketId).emit("you_are_owner", { index: room.roundIndex });
@@ -532,6 +616,9 @@ export class RoomManager {
       this.finishGame(room);
       return;
     }
+    room.roundRevealed = true;
+    room.roundTimer = null;
+    const nextItem = room.rounds[room.roundIndex + 1]?.item;
     const owner = room.players.get(round.ownerId);
     const guesses: RoundRevealPayload["guesses"] = [];
     for (const [playerId, guess] of room.roundGuesses) {
@@ -559,16 +646,14 @@ export class RoomManager {
       ownerAvatar: owner?.avatar ?? "❓",
       guesses,
       scores,
+      ...(nextItem !== undefined ? { nextItem } : {}),
     });
     this.broadcastState(room);
-    if (room.roundIndex + 1 < room.rounds.length) {
-      room.gapTimer = setTimeout(() => {
-        room.roundIndex += 1;
-        this.startRound(room);
-      }, ROUND_GAP_MS);
-    } else {
-      this.finishGame(room);
-    }
+    // También tras la última: si no, nadie llega a ver de quién era.
+    room.gapTimer = setTimeout(() => {
+      room.roundIndex += 1;
+      this.startRound(room);
+    }, ROUND_GAP_MS);
   }
 
   private finishGame(room: Room): void {
@@ -577,7 +662,8 @@ export class RoomManager {
       .map((p) => ({ playerId: p.id, name: p.name, avatar: p.avatar, score: p.score }))
       .sort((a, b) => b.score - a.score);
     const championId = standings[0]?.playerId ?? "";
-    this.io.to(room.code).emit("game_result", { standings, championId });
+    room.result = { standings, championId };
+    this.io.to(room.code).emit("game_result", room.result);
     this.broadcastState(room);
   }
 
@@ -589,24 +675,20 @@ export class RoomManager {
   private promoteHost(room: Room): void {
     const current = room.players.get(room.hostId);
     if (current?.connected === true) return;
-    const next = [...room.players.values()].find((p) => p.connected);
-    for (const p of room.players.values()) p.isHost = p === next;
-    if (next !== undefined) room.hostId = next.id;
+    const next = this.connectedPlayers(room)[0];
+    // Sin nadie conectado el puesto queda reservado hasta que alguien vuelva.
+    if (next !== undefined) this.setHost(room, next);
   }
 
-  private hasConnectedPlayers(room: Room): boolean {
-    return [...room.players.values()].some((p) => p.connected);
+  private setHost(room: Room, host: ServerPlayer): void {
+    for (const p of room.players.values()) p.isHost = p === host;
+    room.hostId = host.id;
   }
 
   private destroy(room: Room): void {
     if (room.roundTimer !== null) clearTimeout(room.roundTimer);
     if (room.gapTimer !== null) clearTimeout(room.gapTimer);
-    for (const player of room.players.values()) this.releasePool(player);
-    for (const player of room.players.values()) {
-      if (this.socketRoom.get(player.socketId) === room.code) {
-        this.socketRoom.delete(player.socketId);
-      }
-    }
+    for (const player of [...room.players.values()]) this.removePlayer(room, player);
     this.rooms.delete(room.code);
   }
 
@@ -630,6 +712,7 @@ export class RoomManager {
       config: room.config,
       phase: room.phase,
       players: [...room.players.values()].map(toPublicPlayer),
+      ...(room.phase === "pools" ? { poolSize: room.poolSize } : {}),
       ...(room.rounds.length > 0
         ? { currentRound: room.roundIndex, totalRounds: room.rounds.length }
         : {}),

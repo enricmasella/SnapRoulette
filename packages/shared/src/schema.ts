@@ -68,5 +68,7 @@ export const roomStateSchema = z.object({
   players: z.array(playerSchema),
   currentRound: z.number().int().nonnegative().optional(),
   totalRounds: z.number().int().positive().optional(),
+  /** Archivos por jugador; se congela al empezar la fase pools. */
+  poolSize: z.number().int().positive().optional(),
 });
 export type RoomState = z.infer<typeof roomStateSchema>;

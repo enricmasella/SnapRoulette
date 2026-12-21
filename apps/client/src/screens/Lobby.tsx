@@ -23,7 +23,7 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
   if (room === null || myId === null) return null;
 
   const isHost = room.hostId === myId;
-  const canStart = room.players.length >= 2;
+  const canStart = room.players.filter((p) => p.connected).length >= 2;
 
   const shareRoom = async () => {
     const url = `${window.location.origin}/?room=${room.code}`;

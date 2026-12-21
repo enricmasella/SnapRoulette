@@ -4,6 +4,7 @@ import type {
   FinishPoolAck,
   GameResultPayload,
   GuessPayload,
+  JoinRoomAck,
   JoinRoomPayload,
   RoundRevealPayload,
   RoundStartPayload,
@@ -19,7 +20,8 @@ import type { RoomState } from "./schema.js";
 /** Eventos emitidos por el cliente → escuchados por el servidor. */
 export interface ClientToServerEvents {
   create_room: (payload: CreateRoomPayload) => void;
-  join_room: (payload: JoinRoomPayload) => void;
+  join_room: (payload: JoinRoomPayload, ack?: (result: JoinRoomAck) => void) => void;
+  leave_room: () => void;
   start_game: () => void;
   set_round_duration: (payload: SetRoundDurationPayload) => void;
   upload_item: (payload: UploadItemPayload, ack?: (result: UploadItemAck) => void) => void;

@@ -6,7 +6,7 @@ Un juego rápido para picarte con tus amigos: cada uno conecta su móvil a la mi
 
 1. Creas una sala o entras con un código de 5 letras (o pasando directamente el enlace de la sala).
 2. Eliges qué entra en juego: solo fotos, solo vídeos o modo mixto, y cuántas rondas queréis.
-3. Cada jugador prepara su lote. Puedes darle acceso a una carpeta para que saque fotos aleatorias de tu carrete o elegir archivos a mano desde el móvil.
+3. Cada jugador prepara su lote. Elige fotos y vídeos de la galería, en las tandas que quieras, o una carpeta entera. Si pasas más de los necesarios, el juego sortea cuáles entran.
 4. Empieza la partida: foto en pantalla, cuenta atrás y botones con los nombres de todos para votar.
 5. Al terminar, podéis darle a revancha directa sin tener que volver a montar la sala.
 
@@ -15,7 +15,7 @@ Un juego rápido para picarte con tus amigos: cada uno conecta su móvil a la mi
 El proyecto es un monorepo con TypeScript dividido en tres partes:
 
 - `packages/shared`: los tipos, esquemas de Zod y los eventos que viajan por Socket.IO.
-- `apps/server`: servidor con Node.js, Express y Socket.IO. Lleva el estado de las salas, los turnos, las puntuaciones y guarda las fotos en memoria mientras dura la partida.
+- `apps/server`: servidor con Node.js y Socket.IO. Lleva el estado de las salas, los turnos, las puntuaciones y guarda las fotos en memoria mientras dura la partida.
 - `apps/client`: web hecha con React, Vite y Tailwind CSS, pensada para usarse cómoda en el móvil.
 - `tools/`: un bot en Node para simular jugadores y probar partidas en local sin necesitar cuatro teléfonos a la vez.
 
@@ -54,7 +54,9 @@ npm run bot -- CODIGO
 - **Cero archivos en disco:** Las fotos y vídeos se guardan solo en la memoria RAM del servidor mientras la sala está viva. Si la sala se cierra o la gente se va, se limpian solas.
 - **Comprobación real de archivos:** El servidor no se fía de la extensión que diga el navegador; mira los primeros bytes de cada archivo para confirmar que de verdad es una imagen o un vídeo válido.
 - **Subidas controladas:** Cada foto se sube por separado con confirmación (ACK) para no saturar el canal del socket con paquetes gigantes.
-- **Reconexión:** Si se te apaga la pantalla, se corta la red o recargas sin querer a mitad de partida, puedes volver a meter tu nombre y el código de la sala para reengancharte a la ronda en curso.
+- **Fotos ligeras y sin ubicación:** El navegador reduce cada foto (1600 px como mucho) antes de subirla, y con eso desaparecen los metadatos, incluida la ubicación GPS. Los vídeos y los GIF se suben tal cual, con sus metadatos, y hasta 20 MB cada uno.
+- **Reconexión:** Si se te apaga la pantalla, se corta la red o recargas sin querer, vuelves solo a la partida. Tu sitio se guarda 3 minutos en el lobby y 1 minuto mientras se preparan las fotos. Si cerraste la pestaña, entra con el mismo nombre y el código.
+- **Sin trampas:** El servidor no dice de quién es cada foto hasta que se revela.
 
 ## Despliegue y producción
 

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 
+import { isPhotoFile, isTooBig, isVideoFile } from "./media";
+
 /**
  * File System Access API: `window.showDirectoryPicker`, `queryPermission` y los
  * iteradores asíncronos de `FileSystemDirectoryHandle` todavía no forman parte de
@@ -31,7 +33,8 @@ declare global {
   }
 }
 
-export type PhotoPoolStatus = "idle" | "denied" | "granting" | "reading" | "ready" | "error";
+/** `partial`: hay archivos elegidos, pero faltan para completar el pool. */
+export type PhotoPoolStatus = "idle" | "granting" | "reading" | "partial" | "ready" | "error";
 export type PhotoPoolMode = "photos" | "videos" | "mixed";
 
 export interface PhotoPoolOptions {
@@ -46,14 +49,17 @@ export interface PhotoPoolOptions {
 export interface PhotoPoolController {
   status: PhotoPoolStatus;
   error: string | null;
+  /** Aviso no bloqueante: archivos descartados por tamaño o formato. */
+  notice: string | null;
   selected: File[];
   allFiles: File[];
-  grant: () => Promise<void>;
   openFilesPicker: () => void;
   openFolderPicker: () => void;
   rerollAll: () => void;
   rerollOne: (index: number) => void;
-  ingest: (files: File[], merge?: boolean) => void;
+  ingest: (files: File[]) => void;
+  /** Quita un archivo que no se puede usar y lo sustituye si hay repuesto. */
+  discard: (file: File, reason: string) => void;
   reset: () => void;
   fallbackRef: RefObject<HTMLInputElement | null>;
 }
@@ -64,14 +70,13 @@ const HANDLE_DB_NAME = "snaproulette";
 const HANDLE_DB_VERSION = 1;
 const HANDLE_STORE = "photo-handles";
 const HANDLE_KEY = "dir";
-/** HEIC/HEIF suelen venir sin `type`, así que la extensión también cuenta. */
-const HEIC_EXTENSION = /\.(heic|heif)$/i;
 
 type DirectoryPicker = (options?: DirectoryPickerOptions) => Promise<FileSystemDirectoryHandle>;
 
 interface PhotoPoolState {
   status: PhotoPoolStatus;
   error: string | null;
+  notice: string | null;
   selected: File[];
   allFiles: File[];
 }
@@ -79,6 +84,7 @@ interface PhotoPoolState {
 const INITIAL_STATE: PhotoPoolState = {
   status: "idle",
   error: null,
+  notice: null,
   selected: [],
   allFiles: [],
 };
@@ -96,14 +102,6 @@ function pickDirectoryIfPossible(): DirectoryPicker | null {
     return null; // iframe de origen cruzado: el permiso siempre fallaría
   }
   return picker;
-}
-
-function isPhotoFile(file: File): boolean {
-  return file.type.startsWith("image/") || HEIC_EXTENSION.test(file.name);
-}
-
-function isVideoFile(file: File): boolean {
-  return file.type.startsWith("video/");
 }
 
 function isWantedMedia(file: File, mode: PhotoPoolMode): boolean {
@@ -126,8 +124,48 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
-function notEnoughMessage(size: number, found: number): string {
-  return `No hay suficientes fotos/vídeos: se necesitan ${size} y solo hay ${found}.`;
+/** Quita lo que no entra en la sala y explica qué se ha quedado fuera. */
+function filterUsable(
+  files: File[],
+  mode: PhotoPoolMode,
+): { usable: File[]; notice: string | null } {
+  const wanted = files.filter((file) => isWantedMedia(file, mode));
+  const usable = wanted.filter((file) => !isTooBig(file));
+  const wrongKind = files.length - wanted.length;
+  const tooBig = wanted.length - usable.length;
+  const notices: string[] = [];
+  if (wrongKind > 0) {
+    notices.push(
+      `${wrongKind} que no ${wrongKind === 1 ? "vale" : "valen"} en el modo de esta sala`,
+    );
+  }
+  if (tooBig > 0) notices.push(`${tooBig} de más de 20 MB`);
+  return {
+    usable,
+    notice: notices.length > 0 ? `Descartados: ${notices.join(" y ")}.` : null,
+  };
+}
+
+/**
+ * Estado que corresponde a una biblioteca: conserva lo ya elegido que siga
+ * disponible y completa los huecos al azar.
+ */
+function poolFrom(
+  allFiles: File[],
+  keep: File[],
+  size: number,
+  notice: string | null,
+): PhotoPoolState {
+  const base = { error: null, notice, allFiles };
+  if (allFiles.length === 0) return { ...base, status: "idle", selected: [] };
+  if (allFiles.length < size) return { ...base, status: "partial", selected: allFiles };
+  const kept = keep.filter((file) => allFiles.includes(file)).slice(0, size);
+  const spare = allFiles.filter((file) => !kept.includes(file));
+  return {
+    ...base,
+    status: "ready",
+    selected: [...kept, ...sampleRandom(spare, size - kept.length)],
+  };
 }
 
 /** Fisher-Yates sobre una copia: devuelve `size` archivos al azar. */
@@ -156,7 +194,7 @@ async function readAllMedia(dir: FileSystemDirectoryHandle, mode: PhotoPoolMode)
       }
       if (!(entry instanceof FileSystemFileHandle)) continue;
       const file = await entry.getFile();
-      if (isWantedMedia(file, mode)) found.push(file);
+      if (isWantedMedia(file, mode) && !isTooBig(file)) found.push(file);
     }
   };
   await walk(dir);
@@ -232,29 +270,21 @@ async function readPermission(dir: FileSystemDirectoryHandle): Promise<Permissio
  */
 export function usePhotoPool({ size, accept, mode }: PhotoPoolOptions): PhotoPoolController {
   const [state, setState] = useState<PhotoPoolState>(INITIAL_STATE);
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const fallbackRef = useRef<HTMLInputElement | null>(null);
   // Últimos valores de las opciones: los callbacks deben ser estables.
   const optsRef = useRef({ size, accept, mode });
   optsRef.current = { size, accept, mode };
 
-  /** Transiciona a "ready" con una selección nueva, o a "error" si no alcanza. */
-  const selectFrom = useCallback((files: File[]): void => {
-    const wanted = optsRef.current.size;
-    if (files.length < wanted) {
-      setState({
-        status: "error",
-        error: notEnoughMessage(wanted, files.length),
-        selected: [],
-        allFiles: files,
-      });
+  /** Biblioteca leída de una carpeta: sustituye a lo que hubiera. */
+  const selectFrom = useCallback((files: File[], notice: string | null = null): void => {
+    const { size: wanted } = optsRef.current;
+    if (files.length === 0) {
+      setState({ ...INITIAL_STATE, notice, status: "error", error: "Ahí no hay nada que sirva." });
       return;
     }
-    setState({
-      status: "ready",
-      error: null,
-      allFiles: files,
-      selected: sampleRandom(files, wanted),
-    });
+    setState(poolFrom(files, [], wanted, notice));
   }, []);
 
   /** Respaldo para Safari/Firefox/iOS: input con `webkitdirectory` + `directory`. */
@@ -284,14 +314,15 @@ export function usePhotoPool({ size, accept, mode }: PhotoPoolOptions): PhotoPoo
       openFallback();
       return;
     }
+    // Si cierra el selector se queda con lo que tenía.
+    const previous = stateRef.current;
     setState((prev) => ({ ...prev, status: "granting", error: null }));
     let dir: FileSystemDirectoryHandle;
     try {
       dir = await picker.call(window, { mode: "read" });
     } catch (error) {
       if (isAbortError(error)) {
-        // El jugador cerró el selector sin elegir carpeta → marcamos como denegado.
-        setState((prev) => ({ ...prev, status: "denied", error: null }));
+        setState(previous);
         return;
       }
       setState((prev) => ({
@@ -318,78 +349,54 @@ export function usePhotoPool({ size, accept, mode }: PhotoPoolOptions): PhotoPoo
     }
   }, [openFallback, selectFrom]);
 
-  /** grant() abre directamente la galería/fotos (estilo Photo Roulette). */
-  const grant = useCallback(async (): Promise<void> => {
-    openFilesPicker();
-  }, [openFilesPicker]);
-
+  /**
+   * Archivos del selector. Los de galería se suman a los anteriores, porque
+   * desde el móvil es habitual elegirlos en varias tandas.
+   */
   const ingest = useCallback(
-    (files: File[], merge = false): void => {
-      const wanted = files
-        .filter((file) => isWantedMedia(file, optsRef.current.mode))
-        .slice(0, MAX_LIBRARY_FILES);
-
-      if (merge) {
-        setState((prev) => {
-          const combined = [...prev.allFiles, ...wanted];
-          const uniqueMap = new Map<string, File>();
-          for (const f of combined) {
-            uniqueMap.set(fileKey(f), f);
-          }
-          const unique = Array.from(uniqueMap.values());
-          const target = optsRef.current.size;
-          if (unique.length < target) {
-            return {
-              status: "error",
-              error: notEnoughMessage(target, unique.length),
-              selected: [],
-              allFiles: unique,
-            };
-          }
-          return {
-            status: "ready",
-            error: null,
-            allFiles: unique,
-            selected: sampleRandom(unique, target),
-          };
-        });
+    (files: File[]): void => {
+      if (files.length === 0) return; // selector cerrado sin elegir nada
+      const { usable, notice } = filterUsable(files, optsRef.current.mode);
+      const capped = usable.slice(0, MAX_LIBRARY_FILES);
+      if (fallbackRef.current?.hasAttribute("webkitdirectory") === true) {
+        selectFrom(capped, notice);
         return;
       }
-
-      selectFrom(wanted);
+      setState((prev) => {
+        const known = new Set(prev.allFiles.map(fileKey));
+        const added = capped.filter((file) => {
+          const key = fileKey(file);
+          if (known.has(key)) return false;
+          known.add(key);
+          return true;
+        });
+        return poolFrom([...prev.allFiles, ...added], prev.selected, optsRef.current.size, notice);
+      });
     },
     [selectFrom],
   );
 
+  const discard = useCallback((file: File, reason: string): void => {
+    setState((prev) =>
+      poolFrom(
+        prev.allFiles.filter((other) => other !== file),
+        prev.selected.filter((other) => other !== file),
+        optsRef.current.size,
+        prev.notice === null ? reason : `${prev.notice} ${reason}`,
+      ),
+    );
+  }, []);
+
   const rerollAll = useCallback((): void => {
-    setState((prev) => {
-      const wanted = optsRef.current.size;
-      if (prev.allFiles.length < wanted) {
-        return {
-          ...prev,
-          status: "error",
-          error: notEnoughMessage(wanted, prev.allFiles.length),
-          selected: [],
-        };
-      }
-      return {
-        ...prev,
-        status: "ready",
-        error: null,
-        selected: sampleRandom(prev.allFiles, wanted),
-      };
-    });
+    setState((prev) => poolFrom(prev.allFiles, [], optsRef.current.size, null));
   }, []);
 
   const rerollOne = useCallback((index: number): void => {
     setState((prev) => {
-      const current = prev.selected[index];
-      if (current === undefined || prev.allFiles.length === 0) return prev;
-      const key = fileKey(current);
-      const alternatives = prev.allFiles.filter((file) => fileKey(file) !== key);
-      const source = alternatives.length > 0 ? alternatives : prev.allFiles;
-      const next = source[Math.floor(Math.random() * source.length)];
-      if (next === undefined) return prev;
+      // Solo entre las no elegidas: si no, la misma foto saldría dos veces.
+      const spare = prev.allFiles.filter((file) => !prev.selected.includes(file));
+      const next = spare[Math.floor(Math.random() * spare.length)];
+      if (prev.selected[index] === undefined || next === undefined) return prev;
       const selected = [...prev.selected];
       selected[index] = next;
       return { ...prev, selected };
@@ -433,14 +440,15 @@ export function usePhotoPool({ size, accept, mode }: PhotoPoolOptions): PhotoPoo
   return {
     status: state.status,
     error: state.error,
+    notice: state.notice,
     selected: state.selected,
     allFiles: state.allFiles,
-    grant,
     openFilesPicker,
     openFolderPicker,
     rerollAll,
     rerollOne,
     ingest,
+    discard,
     reset,
     fallbackRef,
   };

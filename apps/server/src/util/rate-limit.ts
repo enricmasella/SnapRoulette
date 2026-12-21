@@ -19,11 +19,13 @@ export function normalizeIp(address: string): string {
 
 export class SlidingWindowRateLimiter {
   private readonly requestsByKey = new Map<string, number[]>();
+  private lastPrune = 0;
 
   allow(action: RateLimitAction, address: string): boolean {
     const key = `${action}:${normalizeIp(address)}`;
     const now = Date.now();
     const cutoff = now - WINDOW_MS;
+    this.prune(now, cutoff);
     const recentRequests = (this.requestsByKey.get(key) ?? []).filter(
       (timestamp) => timestamp > cutoff,
     );
@@ -36,6 +38,15 @@ export class SlidingWindowRateLimiter {
     recentRequests.push(now);
     this.requestsByKey.set(key, recentRequests);
     return true;
+  }
+
+  /** Una vez por ventana, olvida las IP inactivas: si no, el mapa crece sin fin. */
+  private prune(now: number, cutoff: number): void {
+    if (now - this.lastPrune < WINDOW_MS) return;
+    this.lastPrune = now;
+    for (const [key, timestamps] of this.requestsByKey) {
+      if ((timestamps.at(-1) ?? 0) <= cutoff) this.requestsByKey.delete(key);
+    }
   }
 }
 

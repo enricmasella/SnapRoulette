@@ -13,7 +13,17 @@ export default function App() {
   return (
     <div className="min-h-dvh">
       {game.error !== null && <ErrorToast message={game.error} onClose={game.clearError} />}
-      {phase === undefined && <HomeScreen game={game} />}
+      {game.room !== null && !game.connected && (
+        <output className="fixed inset-x-0 bottom-0 z-50 flex items-center justify-center gap-2 bg-surface-2 py-3 text-sm font-medium">
+          <Spinner /> Reconectando…
+        </output>
+      )}
+      {phase === undefined && !game.restoring && <HomeScreen game={game} />}
+      {phase === undefined && game.restoring && (
+        <div className="flex min-h-dvh items-center justify-center">
+          <Spinner />
+        </div>
+      )}
       {phase === "lobby" && <LobbyScreen game={game} />}
       {phase === "pools" && <PoolReviewScreen game={game} />}
       {phase === "playing" && game.round !== null && (

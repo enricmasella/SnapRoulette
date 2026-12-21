@@ -102,6 +102,9 @@ const httpServer = createServer();
 const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
   cors: { origin: CORS_ORIGIN },
   maxHttpBufferSize: MAX_SOCKET_BUFFER_BYTES,
+  // El pong espera detrás del archivo que se está subiendo: con los 20 s por
+  // defecto, un vídeo por datos móviles cortaba la conexión a media subida.
+  pingTimeout: 45_000,
 });
 
 const mediaStore = new MediaStore();
@@ -117,6 +120,11 @@ function fail(socket: GameSocket, error: unknown): void {
   socket.emit("error", {
     message: error instanceof RoomError ? error.message : "Error inesperado",
   });
+}
+
+/** El ACK llega de fuera: llamar a algo que no es función tumbaría el proceso. */
+function asAck<T>(ack: T): T | undefined {
+  return typeof ack === "function" ? ack : undefined;
 }
 
 function clientKey(socket: GameSocket): string {
@@ -147,6 +155,8 @@ function serveMedia(
     "Content-Type": stored.contentType,
     "X-Content-Type-Options": "nosniff",
     "Accept-Ranges": "bytes",
+    // Permite reutilizar la precarga; corto y privado porque son fotos ajenas.
+    "Cache-Control": "private, max-age=600",
   };
 
   const range = req.headers.range;
@@ -306,18 +316,31 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("join_room", (payload) => {
+  // Con ACK (cliente web) el fallo viaja en la respuesta; sin él, como `error`.
+  socket.on("join_room", (payload, rawAck) => {
+    const ack = asAck(rawAck);
+    const reject = (error: unknown): void => {
+      if (ack === undefined) {
+        fail(socket, error);
+        return;
+      }
+      if (!(error instanceof RoomError)) console.error("[server] error no controlado:", error);
+      ack({ ok: false, message: error instanceof RoomError ? error.message : "Error inesperado" });
+    };
     if (!allow(socket, "join_room")) {
-      return fail(socket, new RoomError("Demasiadas solicitudes, espera un momento"));
+      return reject(new RoomError("Demasiadas solicitudes, espera un momento"));
     }
     const parsed = joinRoomPayloadSchema.safeParse(payload);
-    if (!parsed.success) return fail(socket, new RoomError("Datos de sala inválidos"));
+    if (!parsed.success) return reject(new RoomError("Datos de sala inválidos"));
     try {
       rooms.joinRoom(socket, parsed.data);
+      ack?.({ ok: true });
     } catch (error) {
-      fail(socket, error);
+      reject(error);
     }
   });
+
+  socket.on("leave_room", () => rooms.exit(socket));
 
   socket.on("start_game", () => {
     try {
@@ -339,7 +362,8 @@ io.on("connection", (socket) => {
 
   // Los ACK son la única respuesta de los eventos de subida: nada de emitir
   // `error` también, o el cliente mostraría el fallo dos veces.
-  socket.on("upload_item", (payload, ack) => {
+  socket.on("upload_item", (payload, rawAck) => {
+    const ack = asAck(rawAck);
     if (!allow(socket, "upload_item")) {
       ack?.({ ok: false, message: "Demasiadas solicitudes, espera un momento" });
       return;
@@ -360,7 +384,8 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("finish_pool", (ack) => {
+  socket.on("finish_pool", (rawAck) => {
+    const ack = asAck(rawAck);
     if (!allow(socket, "finish_pool")) {
       ack?.({ ok: false, message: "Demasiadas solicitudes, espera un momento" });
       return;

@@ -56,7 +56,9 @@ export function ResultsScreen({ game }: { game: SnapGame }) {
 
       <section className="mt-auto flex flex-col gap-3">
         {isHost ? (
-          <Button onClick={game.playAgain}>Jugar de nuevo</Button>
+          <Button onClick={game.playAgain} disabled={!game.connected}>
+            Jugar de nuevo
+          </Button>
         ) : (
           <p className="text-center text-sm text-muted">Esperando a que el host reinicie…</p>
         )}

@@ -49,10 +49,6 @@ const COLORS = [
   "#d946ef",
 ];
 
-function poolSizeFor(rounds, players) {
-  return Math.max(3, Math.ceil(rounds / players) + 2);
-}
-
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function hexToRgb(hex) {
@@ -128,8 +124,12 @@ function startBot(index) {
     });
 
   async function uploadPool(state) {
-    const required = poolSizeFor(state.config.rounds, state.players.length);
-    const kind = state.config.mode === "videos" ? "video" : "photo";
+    if (state.config.mode === "videos") {
+      log("el bot solo sabe subir imágenes: usa el modo fotos o mixto");
+      return;
+    }
+    const required = state.poolSize;
+    const kind = "photo";
     log(`fase pools → subiendo ${required} placeholders (${kind})`);
     for (let itemIndex = 0; itemIndex < required; itemIndex += 1) {
       const data = pngDataUrl(COLORS[(itemIndex + index) % COLORS.length]);

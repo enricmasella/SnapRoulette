@@ -36,14 +36,20 @@ function createIo(): { io: GameServer; events: EmittedEvent[] } {
 }
 
 let socketSeq = 0;
+/** Lo emitido directamente a un socket (no a la sala). */
+let sent: EmittedEvent[] = [];
 
 /** Doble de test mínimo de un socket: id + join/emit sin red. */
 function createSocket(): GameSocket {
   socketSeq += 1;
+  const id = `socket-${socketSeq}`;
   return {
-    id: `socket-${socketSeq}`,
+    id,
     join: () => undefined,
-    emit: () => undefined,
+    leave: () => undefined,
+    emit: (event: string, payload: unknown) => {
+      sent.push({ target: id, event, payload });
+    },
   } as unknown as GameSocket;
 }
 
@@ -103,7 +109,12 @@ function createHarness(rounds = 3): Harness {
   return { manager, store, events, host, guest, code };
 }
 
-/** Lobby → pools → partida terminada (3 rondas de 3 s + huecos de 3 s). */
+/** 3 rondas de 3 s con su revelado de 3 s, más margen. */
+const FULL_GAME_MS = 20_000;
+/** Más que cualquier margen de reconexión del servidor. */
+const GRACE_OVER_MS = 200_000;
+
+/** Lobby → pools → partida terminada. */
 async function playFullGame(harness: Harness): Promise<void> {
   const { manager, host, guest } = harness;
   manager.startPools(host);
@@ -114,12 +125,13 @@ async function playFullGame(harness: Harness): Promise<void> {
   manager.acceptPool(host);
   manager.acceptPool(guest);
   expect(lastRoomState(harness.events).phase).toBe("playing");
-  vi.advanceTimersByTime(16_000);
+  vi.advanceTimersByTime(FULL_GAME_MS);
   expect(lastRoomState(harness.events).phase).toBe("results");
 }
 
 describe("RoomManager", () => {
   beforeEach(() => {
+    sent = [];
     vi.useFakeTimers();
   });
 
@@ -147,6 +159,7 @@ describe("RoomManager", () => {
 
     harness.manager.leave(harness.host.id);
     harness.manager.leave(harness.guest.id);
+    vi.advanceTimersByTime(GRACE_OVER_MS);
 
     expect(harness.manager.roomCount).toBe(0);
     expect(harness.store.count).toBe(0);
@@ -193,11 +206,11 @@ describe("RoomManager", () => {
     expect(state.hostId).toBe(connected[0]?.id);
     expect(hosts[0]?.id).toBe(connected[0]?.id);
 
-    vi.advanceTimersByTime(16_000);
+    vi.advanceTimersByTime(FULL_GAME_MS);
     expect(lastRoomState(harness.events).phase).toBe("results");
 
     await expect(harness.manager.playAgain(harness.guest)).resolves.toBeUndefined();
-    expect(lastRoomState(harness.events).phase).toBe("pools");
+    expect(lastRoomState(harness.events).phase).toBe("lobby");
   });
 
   it("saca de la revancha a quien se desconectó y no deja salas vivas", async () => {
@@ -210,14 +223,17 @@ describe("RoomManager", () => {
     harness.manager.acceptPool(harness.guest);
 
     harness.manager.leave(harness.guest.id);
-    vi.advanceTimersByTime(16_000);
+    vi.advanceTimersByTime(FULL_GAME_MS);
     await harness.manager.playAgain(harness.host);
 
     const state = lastRoomState(harness.events);
     expect(state.players.map((player) => player.name)).toEqual(["Host"]);
     expect(harness.store.count).toBe(0);
+    // Solo queda uno: vuelve al lobby para que pueda entrar más gente.
+    expect(state.phase).toBe("lobby");
 
     harness.manager.leave(harness.host.id);
+    vi.advanceTimersByTime(GRACE_OVER_MS);
     expect(harness.manager.roomCount).toBe(0);
   });
 
@@ -236,7 +252,11 @@ describe("RoomManager", () => {
     );
     expect(harness.store.count).toBe(1);
 
+    // El borrador aguanta un corte breve (la subida continúa al volver)…
     harness.manager.leave(harness.host.id);
+    expect(harness.store.count).toBe(1);
+    // …y se libera si no vuelve.
+    vi.advanceTimersByTime(GRACE_OVER_MS);
     expect(harness.store.count).toBe(0);
     expect(harness.store.bytes).toBe(0);
   });
@@ -284,5 +304,120 @@ describe("RoomManager", () => {
     manager.joinRoom(newGuestSocket, { code, name: "Guest", avatar: "🐼" });
     const reconPlayer = lastRoomState(events).players.find((p) => p.name === "Guest");
     expect(reconPlayer?.connected).toBe(true);
+  });
+
+  /** Lleva la sala hasta la primera ronda. */
+  function startPlaying(harness: Harness): void {
+    harness.manager.startPools(harness.host);
+    const required = lastRoomState(harness.events).poolSize ?? 0;
+    for (const socket of [harness.host, harness.guest]) {
+      uploadPool(harness.manager, socket, photoItems(required));
+      harness.manager.acceptPool(socket);
+    }
+    expect(lastRoomState(harness.events).phase).toBe("playing");
+  }
+
+  function credentialsOf(socket: GameSocket): { playerId: string; token: string } {
+    const event = sent.find((e) => e.target === socket.id && e.event === "your_id");
+    return event?.payload as { playerId: string; token: string };
+  }
+
+  it("conserva la sala si el host cambia de app para compartir el código", () => {
+    const { io, events } = createIo();
+    const manager = new RoomManager(io, new MediaStore());
+    const host = createSocket();
+    manager.createRoom(host, {
+      name: "Host",
+      avatar: "🦊",
+      config: { mode: "photos", rounds: 3, roundDurationMs: 3_000 },
+    });
+    const code = lastRoomState(events).code;
+
+    manager.leave(host.id);
+    vi.advanceTimersByTime(60_000);
+    manager.joinRoom(createSocket(), { code, name: "Guest", avatar: "🐼" });
+    manager.joinRoom(createSocket(), { code, name: "Host", avatar: "🦊", ...credentialsOf(host) });
+
+    const state = lastRoomState(events);
+    expect(state.players).toHaveLength(2);
+    expect(state.players.find((p) => p.name === "Host")?.isHost).toBe(true);
+    expect(state.players.filter((p) => p.isHost)).toHaveLength(1);
+  });
+
+  it("no revela el dueño a los demás al empezar la ronda", () => {
+    const harness = createHarness();
+    startPlaying(harness);
+    const start = harness.events.find((e) => e.event === "round_start");
+    expect(start?.payload).toMatchObject({ index: 0, remainingMs: 3_000 });
+    expect(start?.payload).not.toHaveProperty("ownerId");
+  });
+
+  it("no deja suplantar a otro jugador con su id, que es público", () => {
+    const harness = createHarness();
+    const { playerId, token } = credentialsOf(harness.host);
+    const { code, manager } = harness;
+    expect(lastRoomState(harness.events)).not.toHaveProperty("players.0.token");
+
+    startPlaying(harness);
+    const attempt = { code, name: "Intruso", avatar: "👾", playerId };
+    expect(() => manager.joinRoom(createSocket(), attempt)).toThrow(/ya ha empezado/);
+    expect(() => manager.joinRoom(createSocket(), { ...attempt, token })).not.toThrow();
+  });
+
+  it("revela también la última ronda antes de los resultados", () => {
+    const harness = createHarness();
+    startPlaying(harness);
+    // Tres rondas agotando el tiempo, con dos pausas en medio.
+    vi.advanceTimersByTime(3 * 3_250 + 2 * 3_000);
+    expect(harness.events.filter((e) => e.event === "round_reveal")).toHaveLength(3);
+    expect(lastRoomState(harness.events).phase).toBe("playing");
+    vi.advanceTimersByTime(3_000);
+    expect(lastRoomState(harness.events).phase).toBe("results");
+  });
+
+  it("al salir en pools libera el sitio en el acto y devuelve al lobby", () => {
+    const harness = createHarness();
+    harness.manager.startPools(harness.host);
+    harness.manager.exit(harness.guest);
+    const state = lastRoomState(harness.events);
+    expect(state.players.map((p) => p.name)).toEqual(["Host"]);
+    expect(state.phase).toBe("lobby");
+  });
+
+  it("no espera a un jugador caído que ya había aceptado su pool", () => {
+    const harness = createHarness();
+    const { manager, host, guest, code, events } = harness;
+    const third = createSocket();
+    manager.joinRoom(third, { code, name: "Third", avatar: "🐸" });
+    manager.startPools(host);
+    const required = lastRoomState(events).poolSize ?? 0;
+    for (const socket of [third, host, guest]) {
+      uploadPool(manager, socket, photoItems(required));
+    }
+    manager.acceptPool(third);
+    manager.leave(third.id);
+    manager.acceptPool(host);
+    expect(lastRoomState(events).phase).toBe("pools");
+    manager.acceptPool(guest);
+    expect(lastRoomState(events).phase).toBe("playing");
+  });
+
+  it("cierra la ronda si se va el único que faltaba por votar", () => {
+    const harness = createHarness();
+    startPlaying(harness);
+    const guessedPlayerId = credentialsOf(harness.host).playerId;
+    harness.manager.guess(harness.host, { roundIndex: 0, guessedPlayerId });
+    harness.manager.leave(harness.guest.id);
+    vi.advanceTimersByTime(500);
+    expect(harness.events.some((e) => e.event === "round_reveal")).toBe(true);
+  });
+
+  it("reenvía la clasificación a quien vuelve en los resultados", async () => {
+    const harness = createHarness();
+    await playFullGame(harness);
+    harness.manager.leave(harness.guest.id);
+    const back = createSocket();
+    harness.manager.joinRoom(back, { code: harness.code, name: "Guest", avatar: "🐼" });
+    expect(sent.some((e) => e.target === back.id && e.event === "game_result")).toBe(true);
   });
 });

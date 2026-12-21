@@ -6,6 +6,7 @@ export const EV = {
   // client → server
   createRoom: "create_room",
   joinRoom: "join_room",
+  leaveRoom: "leave_room",
   startGame: "start_game",
   setRoundDuration: "set_round_duration",
   uploadItem: "upload_item",
@@ -40,8 +41,13 @@ export const joinRoomPayloadSchema = z.object({
   name: z.string().min(1).max(20),
   avatar: z.string().min(1),
   playerId: z.string().optional(),
+  /** Secreto recibido en `your_id`: el id es público y no basta para reconectar. */
+  token: z.string().optional(),
 });
 export type JoinRoomPayload = z.infer<typeof joinRoomPayloadSchema>;
+
+/** Respuesta a `join_room`: permite saber si una reconexión ha fallado. */
+export type JoinRoomAck = { ok: true } | { ok: false; message: string };
 
 export const setRoundDurationPayloadSchema = z.object({
   roundDurationMs: z.number().int().min(3_000).max(15_000),
@@ -54,7 +60,10 @@ export const guessPayloadSchema = z.object({
 });
 export type GuessPayload = z.infer<typeof guessPayloadSchema>;
 
-export const yourIdPayloadSchema = z.object({ playerId: z.string().min(1) });
+export const yourIdPayloadSchema = z.object({
+  playerId: z.string().min(1),
+  token: z.string().min(1),
+});
 export type YourIdPayload = z.infer<typeof yourIdPayloadSchema>;
 
 export const yourPoolPayloadSchema = z.object({
@@ -80,8 +89,12 @@ export const roundStartPayloadSchema = z.object({
   index: z.number().int().nonnegative(),
   totalRounds: z.number().int().positive(),
   item: mediaItemSchema,
-  targetTs: z.number(),
-  ownerId: z.string(),
+  /**
+   * Tiempo que queda, no una hora absoluta: el reloj de un móvil puede ir varios
+   * segundos desfasado y las rondas duran 5. El dueño no viaja aquí (sería
+   * hacer trampas con las herramientas del navegador), solo en `you_are_owner`.
+   */
+  remainingMs: z.number().int().nonnegative(),
 });
 export type RoundStartPayload = z.infer<typeof roundStartPayloadSchema>;
 
@@ -112,6 +125,8 @@ export const roundRevealPayloadSchema = z.object({
       score: z.number().int(),
     }),
   ),
+  /** Siguiente medio, para precargarlo durante la pausa entre rondas. */
+  nextItem: mediaItemSchema.optional(),
 });
 export type RoundRevealPayload = z.infer<typeof roundRevealPayloadSchema>;
 
@@ -135,6 +150,7 @@ export type ErrorPayload = z.infer<typeof errorPayloadSchema>;
 export const clientEventSchemas = {
   [EV.createRoom]: createRoomPayloadSchema,
   [EV.joinRoom]: joinRoomPayloadSchema,
+  [EV.leaveRoom]: z.object({}),
   [EV.startGame]: z.object({}),
   [EV.setRoundDuration]: setRoundDurationPayloadSchema,
   [EV.uploadItem]: uploadItemPayloadSchema,
