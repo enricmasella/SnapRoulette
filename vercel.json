@@ -2,9 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "redirects": [
     {
-      "source": "/:path*",
+      "source": "/(.*)",
       "has": [{ "type": "host", "value": "snaproulette\\.vercel\\.app" }],
-      "destination": "https://snaproulette-production.up.railway.app/:path*",
+      "destination": "https://snaproulette-production.up.railway.app/$1",
       "permanent": false
     }
   ]
