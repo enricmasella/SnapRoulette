@@ -1,6 +1,15 @@
 # Guía de Despliegue de SnapRoulette
 
-SnapRoulette es un monorepo que compila en una única aplicación Node.js sirviendo tanto la SPA cliente (Vite) como el servidor de WebSockets y API (Socket.IO + Express/Node HTTP).
+SnapRoulette es un monorepo que compila en una única aplicación Node.js sirviendo tanto la SPA cliente (Vite) como el servidor de WebSockets y API (Socket.IO + Node HTTP).
+
+## Dónde está publicado
+
+https://snaproulette-production.up.railway.app (Railway, plan Free, servicio `snaproulette`). Cada push a `main` lo vuelve a desplegar, y **eso cierra las salas abiertas**.
+
+Las salas y las fotos viven en la memoria del proceso. Por eso hace falta:
+
+- **Una sola réplica.** Con dos, los jugadores podrían caer en servidores distintos y no encontrarse.
+- **Un servidor que no corte las conexiones.** Vercel las cierra a los 5 minutos y la reconexión puede llegar a otra instancia, que no conoce la sala: no sirve para este juego.
 
 ## Requisitos
 - **Node.js**: v20+ o v22+
@@ -19,6 +28,7 @@ SnapRoulette es un monorepo que compila en una única aplicación Node.js sirvie
    - `TRUST_PROXY`: `1`
    - `CORS_ORIGIN`: `*`
 4. El healthcheck apunta a `/healthz`.
+5. Deja **una réplica**. En el plan Free el servicio se duerme tras unos minutos sin tráfico y despierta con la siguiente visita.
 
 ### 2. Render
 1. En [Render](https://render.com), crea un nuevo **Web Service**.
