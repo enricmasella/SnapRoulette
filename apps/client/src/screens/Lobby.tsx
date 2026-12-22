@@ -1,28 +1,35 @@
 import { useEffect, useState } from "react";
 
-import { ROUND_DURATION_MS, type RoomState } from "@snaproulette/shared";
+import type { RoomConfig } from "@snaproulette/shared";
 
+import { KickButton } from "../components/KickButton";
+import { MODE_LABEL, ModePicker, RangeField } from "../components/RoomConfigFields";
 import { Avatar, Button, Logo } from "../components/ui";
 import type { SnapGame } from "../lib/useSnapGame";
-
-const MODE_LABEL: Record<RoomState["config"]["mode"], string> = {
-  photos: "📷 Fotos",
-  videos: "🎬 Vídeos",
-  mixed: "🎲 Mixto",
-};
 
 export function LobbyScreen({ game }: { game: SnapGame }) {
   const { room, myId } = game;
   const [copied, setCopied] = useState(false);
-  const [durationSec, setDurationSec] = useState(ROUND_DURATION_MS / 1000);
+  /**
+   * Los ajustes del host mandan en su pantalla: si esperara el eco del servidor,
+   * los deslizadores darían saltos hacia atrás al arrastrarlos.
+   */
+  const [draft, setDraft] = useState<RoomConfig | null>(null);
+  const { connected } = game;
+  const isHost = room !== null && room.hostId === myId;
 
-  useEffect(() => {
-    if (room !== null) setDurationSec(room.config.roundDurationMs / 1000);
-  }, [room]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: al reconectar o cambiar de host vale lo del servidor
+  useEffect(() => setDraft(null), [connected, isHost]);
 
   if (room === null || myId === null) return null;
 
-  const isHost = room.hostId === myId;
+  const config = draft ?? room.config;
+  const update = (change: Partial<RoomConfig>) => {
+    if (!connected) return;
+    const next = { ...config, ...change };
+    setDraft(next);
+    game.setConfig(next);
+  };
   const canStart = room.players.filter((p) => p.connected).length >= 2;
 
   const shareRoom = async () => {
@@ -102,12 +109,12 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
           {room.players.map((p) => (
             <li
               key={p.id}
-              className={`flex items-center gap-2 rounded-xl border border-line bg-surface p-2 ${
-                p.connected ? "" : "opacity-40"
-              }`}
+              className="relative flex items-center gap-2 rounded-xl border border-line bg-surface p-2"
             >
-              <Avatar emoji={p.avatar} size="sm" />
-              <span className="min-w-0">
+              <span className={p.connected ? "" : "opacity-40"}>
+                <Avatar emoji={p.avatar} size="sm" />
+              </span>
+              <span className={`min-w-0 ${p.connected ? "" : "opacity-40"}`}>
                 <span className="block truncate text-sm font-semibold">
                   {p.name}
                   {p.id === myId ? " (tú)" : ""}
@@ -116,6 +123,9 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
                   {p.isHost ? "👑 Host" : p.connected ? "Listo" : "Desconectado"}
                 </span>
               </span>
+              {isHost && p.id !== myId && (
+                <KickButton name={p.name} onKick={() => game.kickPlayer(p.id)} />
+              )}
             </li>
           ))}
         </ul>
@@ -124,31 +134,24 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
       <section className="mt-auto flex flex-col gap-3">
         {isHost ? (
           <>
-            <div>
-              <div className="mb-2 flex items-center justify-between">
-                <label
-                  htmlFor="round-duration"
-                  className="text-xs font-semibold uppercase tracking-wide text-muted"
-                >
-                  Duración por ronda
-                </label>
-                <span className="font-display text-sm font-semibold text-lime">{durationSec}s</span>
-              </div>
-              <input
-                id="round-duration"
-                type="range"
-                min={3}
-                max={15}
-                step={1}
-                value={durationSec}
-                onChange={(event) => {
-                  const seconds = Number(event.target.value);
-                  setDurationSec(seconds);
-                  game.setRoundDuration(seconds * 1000);
-                }}
-                className="w-full accent-lime"
-              />
-            </div>
+            <ModePicker value={config.mode} onChange={(mode) => update({ mode })} />
+            <RangeField
+              id="rounds"
+              label="Rondas"
+              min={3}
+              max={20}
+              value={config.rounds}
+              onChange={(rounds) => update({ rounds })}
+            />
+            <RangeField
+              id="round-duration"
+              label="Duración por ronda"
+              min={3}
+              max={15}
+              unit="s"
+              value={Math.round(config.roundDurationMs / 1000)}
+              onChange={(seconds) => update({ roundDurationMs: seconds * 1000 })}
+            />
             <Button onClick={game.startGame} disabled={!canStart}>
               {canStart ? "Empezar partida" : "Esperando jugadores…"}
             </Button>

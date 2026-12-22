@@ -209,6 +209,11 @@ function startBot(index) {
     }
   });
 
+  socket.on("kicked", () => {
+    log("expulsado de la sala");
+    socket.close();
+  });
+
   socket.on("disconnect", (reason) => log(`desconectado: ${reason}`));
 }
 

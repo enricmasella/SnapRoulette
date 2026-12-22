@@ -8,7 +8,7 @@ Un juego rápido para picarte con tus amigos: cada uno conecta su móvil a la mi
 2. Eliges qué entra en juego: solo fotos, solo vídeos o modo mixto, y cuántas rondas queréis.
 3. Cada jugador prepara su lote. Elige fotos y vídeos de la galería, en las tandas que quieras, o una carpeta entera. Si pasas más de los necesarios, el juego sortea cuáles entran.
 4. Empieza la partida: foto en pantalla, cuenta atrás y botones con los nombres de todos para votar.
-5. Al terminar, podéis darle a revancha directa sin tener que volver a montar la sala.
+5. Al terminar, el host pulsa "Jugar de nuevo" y volvéis todos a la sala. Ahí puede cambiar el modo, las rondas y su duración, y también puede entrar quien llegó tarde.
 
 ## Cómo está montado
 
@@ -56,6 +56,7 @@ npm run bot -- CODIGO
 - **Subidas controladas:** Cada foto se sube por separado con confirmación (ACK) para no saturar el canal del socket con paquetes gigantes.
 - **Fotos ligeras y sin ubicación:** El navegador reduce cada foto (1600 px como mucho) antes de subirla, y con eso desaparecen los metadatos, incluida la ubicación GPS. Los vídeos y los GIF se suben tal cual, con sus metadatos, y hasta 20 MB cada uno.
 - **Reconexión:** Si se te apaga la pantalla, se corta la red o recargas sin querer, vuelves solo a la partida. Tu sitio se guarda 3 minutos en el lobby y 1 minuto mientras se preparan las fotos. Si cerraste la pestaña, entra con el mismo nombre y el código.
+- **Nadie bloquea la partida:** El host puede expulsar a un jugador o empezar sin esperar a quien no ha terminado sus fotos. Si el que está parado es el host, a los 90 segundos puede empezar cualquiera que esté listo.
 - **Sin trampas:** El servidor no dice de quién es cada foto hasta que se revela.
 
 ## Despliegue y producción

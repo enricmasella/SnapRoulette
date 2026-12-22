@@ -8,7 +8,9 @@ export const EV = {
   joinRoom: "join_room",
   leaveRoom: "leave_room",
   startGame: "start_game",
-  setRoundDuration: "set_round_duration",
+  setConfig: "set_config",
+  kickPlayer: "kick_player",
+  startWithoutPending: "start_without_pending",
   uploadItem: "upload_item",
   finishPool: "finish_pool",
   acceptPool: "accept_pool",
@@ -22,6 +24,7 @@ export const EV = {
   youAreOwner: "you_are_owner",
   roundReveal: "round_reveal",
   gameResult: "game_result",
+  kicked: "kicked",
   error: "error",
 } as const;
 
@@ -49,10 +52,8 @@ export type JoinRoomPayload = z.infer<typeof joinRoomPayloadSchema>;
 /** Respuesta a `join_room`: permite saber si una reconexión ha fallado. */
 export type JoinRoomAck = { ok: true } | { ok: false; message: string };
 
-export const setRoundDurationPayloadSchema = z.object({
-  roundDurationMs: z.number().int().min(3_000).max(15_000),
-});
-export type SetRoundDurationPayload = z.infer<typeof setRoundDurationPayloadSchema>;
+export const kickPlayerPayloadSchema = z.object({ playerId: z.string().min(1) });
+export type KickPlayerPayload = z.infer<typeof kickPlayerPayloadSchema>;
 
 export const guessPayloadSchema = z.object({
   roundIndex: z.number().int().nonnegative(),
@@ -152,7 +153,9 @@ export const clientEventSchemas = {
   [EV.joinRoom]: joinRoomPayloadSchema,
   [EV.leaveRoom]: z.object({}),
   [EV.startGame]: z.object({}),
-  [EV.setRoundDuration]: setRoundDurationPayloadSchema,
+  [EV.setConfig]: roomConfigSchema,
+  [EV.kickPlayer]: kickPlayerPayloadSchema,
+  [EV.startWithoutPending]: z.object({}),
   [EV.uploadItem]: uploadItemPayloadSchema,
   [EV.finishPool]: z.object({}),
   [EV.acceptPool]: z.object({}),

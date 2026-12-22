@@ -132,7 +132,9 @@ export interface SnapGame {
   createRoom: (name: string, avatar: string, config: RoomConfig) => void;
   joinRoom: (code: string, name: string, avatar: string) => void;
   startGame: () => void;
-  setRoundDuration: (roundDurationMs: number) => void;
+  setConfig: (config: RoomConfig) => void;
+  kickPlayer: (playerId: string) => void;
+  startWithoutPending: () => void;
   uploadPool: (items: UploadedItem[]) => void;
   /** Progreso de la subida por archivo; `null` si no hay subida en curso. */
   uploadProgress: { sent: number; total: number } | null;
@@ -315,6 +317,10 @@ export function useSnapGame(): SnapGame {
       if (payload.nextItem !== undefined) preload(payload.nextItem);
     };
     const onGameResult = (payload: GameResultPayload) => setResult(payload);
+    const onKicked = () => {
+      resetRoom();
+      showError("El host te ha sacado de la sala");
+    };
     const onError = (payload: { message: string }) => {
       showError(payload.message);
       setUploadProgress(null);
@@ -329,6 +335,7 @@ export function useSnapGame(): SnapGame {
     socket.on(EV.youAreOwner, onYouAreOwner);
     socket.on(EV.roundReveal, onRoundReveal);
     socket.on(EV.gameResult, onGameResult);
+    socket.on(EV.kicked, onKicked);
     socket.on(EV.error, onError);
 
     return () => {
@@ -341,6 +348,7 @@ export function useSnapGame(): SnapGame {
       socket.off(EV.youAreOwner, onYouAreOwner);
       socket.off(EV.roundReveal, onRoundReveal);
       socket.off(EV.gameResult, onGameResult);
+      socket.off(EV.kicked, onKicked);
       socket.off(EV.error, onError);
     };
   }, [socket, showError, resetRoom]);
@@ -385,10 +393,15 @@ export function useSnapGame(): SnapGame {
   );
 
   const startGame = useCallback(() => socket.emit(EV.startGame), [socket]);
-  const setRoundDuration = useCallback(
-    (roundDurationMs: number) => socket.emit(EV.setRoundDuration, { roundDurationMs }),
+  const setConfig = useCallback(
+    (config: RoomConfig) => socket.emit(EV.setConfig, config),
     [socket],
   );
+  const kickPlayer = useCallback(
+    (playerId: string) => socket.emit(EV.kickPlayer, { playerId }),
+    [socket],
+  );
+  const startWithoutPending = useCallback(() => socket.emit(EV.startWithoutPending), [socket]);
   // Secuencial a propósito: un archivo en vuelo como mucho, así el pico de
   // memoria del servidor no depende del tamaño del pool.
   const uploadPool = useCallback(
@@ -471,7 +484,9 @@ export function useSnapGame(): SnapGame {
     createRoom,
     joinRoom,
     startGame,
-    setRoundDuration,
+    setConfig,
+    kickPlayer,
+    startWithoutPending,
     uploadPool,
     uploadProgress,
     acceptPool,

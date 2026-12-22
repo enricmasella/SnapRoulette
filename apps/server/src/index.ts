@@ -10,7 +10,8 @@ import {
   createRoomPayloadSchema,
   guessPayloadSchema,
   joinRoomPayloadSchema,
-  setRoundDurationPayloadSchema,
+  kickPlayerPayloadSchema,
+  roomConfigSchema,
   uploadItemPayloadSchema,
 } from "@snaproulette/shared";
 import type { ClientToServerEvents, ServerToClientEvents } from "@snaproulette/shared";
@@ -350,11 +351,29 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("set_round_duration", (payload) => {
-    const parsed = setRoundDurationPayloadSchema.safeParse(payload);
-    if (!parsed.success) return fail(socket, new RoomError("Datos de duración inválidos"));
+  socket.on("set_config", (payload) => {
+    const parsed = roomConfigSchema.safeParse(payload);
+    if (!parsed.success) return fail(socket, new RoomError("Ajustes de sala inválidos"));
     try {
-      rooms.setRoundDuration(socket, parsed.data);
+      rooms.setConfig(socket, parsed.data);
+    } catch (error) {
+      fail(socket, error);
+    }
+  });
+
+  socket.on("kick_player", (payload) => {
+    const parsed = kickPlayerPayloadSchema.safeParse(payload);
+    if (!parsed.success) return fail(socket, new RoomError("Jugador no encontrado"));
+    try {
+      rooms.kick(socket, parsed.data);
+    } catch (error) {
+      fail(socket, error);
+    }
+  });
+
+  socket.on("start_without_pending", () => {
+    try {
+      rooms.startWithoutPending(socket);
     } catch (error) {
       fail(socket, error);
     }

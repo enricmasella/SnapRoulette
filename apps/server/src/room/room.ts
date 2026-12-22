@@ -5,6 +5,7 @@ import {
   type GameResultPayload,
   type GuessPayload,
   type JoinRoomPayload,
+  type KickPlayerPayload,
   MAX_UPLOAD_BYTES,
   type MediaItem,
   type Player,
@@ -13,7 +14,6 @@ import {
   type RoomState,
   type RoundRevealPayload,
   type RoundStartPayload,
-  type SetRoundDurationPayload,
   type UploadItemPayload,
   type UploadedItem,
   poolSizeFor,
@@ -72,6 +72,9 @@ interface Room {
   roundGuesses: Map<string, GuessEntry>;
   roundTimer: NodeJS.Timeout | null;
   gapTimer: NodeJS.Timeout | null;
+  /** En pools: al vencer, cualquiera que esté listo puede empezar. */
+  patienceTimer: NodeJS.Timeout | null;
+  anyoneCanStart: boolean;
 }
 
 const MAX_PLAYERS = 10;
@@ -80,6 +83,8 @@ const ROUND_GAP_MS = 3_000;
 /** En el lobby no se bloquea a nadie; en pools los demás están esperando. */
 const LOBBY_GRACE_MS = 180_000;
 const GRACE_MS = 60_000;
+/** Si quien está parado es el host, nadie más podría desbloquear la sala. */
+const PATIENCE_MS = 90_000;
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH = 5;
 
@@ -93,6 +98,11 @@ function toPublicPlayer(player: ServerPlayer): Player {
     poolReady: player.poolReady,
     score: player.score,
   };
+}
+
+/** Conectado o aún dentro de su margen para volver. */
+function isPresent(player: ServerPlayer): boolean {
+  return player.connected || player.expiryTimer !== null;
 }
 
 /**
@@ -140,6 +150,8 @@ export class RoomManager {
       roundGuesses: new Map(),
       roundTimer: null,
       gapTimer: null,
+      patienceTimer: null,
+      anyoneCanStart: false,
     };
     this.rooms.set(code, room);
     this.socketRoom.set(socket.id, code);
@@ -169,17 +181,20 @@ export class RoomManager {
       return;
     }
 
-    if (room.phase !== "lobby") {
-      throw new RoomError("La partida ya ha empezado");
+    // En los resultados ya se puede entrar: así se llega a la revancha.
+    if (room.phase !== "lobby" && room.phase !== "results") {
+      throw new RoomError("La partida ya ha empezado: podrás entrar cuando termine");
     }
 
-    if (room.players.size >= MAX_PLAYERS) throw new RoomError("La sala está llena (máximo 10)");
+    if (players.filter(isPresent).length >= MAX_PLAYERS)
+      throw new RoomError("La sala está llena (máximo 10)");
     const player = this.makePlayer(socket, input.name, input.avatar, false);
     room.players.set(player.id, player);
     this.socketRoom.set(socket.id, room.code);
     socket.join(room.code);
     socket.emit("your_id", { playerId: player.id, token: player.token });
     this.broadcastState(room);
+    if (room.phase === "results" && room.result !== null) socket.emit("game_result", room.result);
   }
 
   /**
@@ -220,14 +235,59 @@ export class RoomManager {
     this.broadcastState(room);
   }
 
-  /** Host, en lobby: cambia la duración de cada ronda. */
-  setRoundDuration(socket: GameSocket, payload: SetRoundDurationPayload): void {
+  /** Host: saca a un jugador. En partida no hace falta: el tiempo corre sin él. */
+  kick(socket: GameSocket, payload: KickPlayerPayload): void {
     const found = this.resolve(socket.id);
     if (found === null) throw new RoomError("No estás en una sala");
     const { room, player } = found;
-    if (player.id !== room.hostId) throw new RoomError("Solo el host puede cambiar la duración");
+    if (player.id !== room.hostId) throw new RoomError("Solo el host puede expulsar");
+    if (room.phase === "playing") throw new RoomError("Espera a que termine la partida");
+    const target = room.players.get(payload.playerId);
+    if (target === undefined) throw new RoomError("Ese jugador ya no está en la sala");
+    if (target === player) throw new RoomError("No puedes expulsarte: usa Salir");
+    if (target.connected) {
+      this.io.to(target.socketId).emit("kicked");
+      target.socket.leave(room.code);
+    }
+    this.removePlayer(room, target);
+    this.afterDeparture(room);
+  }
+
+  /** Empieza con quienes ya han aceptado su pool; el resto juega sin fotos propias. */
+  startWithoutPending(socket: GameSocket): void {
+    const found = this.resolve(socket.id);
+    if (found === null) throw new RoomError("No estás en una sala");
+    const { room, player } = found;
+    if (room.phase !== "pools") throw new RoomError("La partida ya ha empezado");
+    if (player.id !== room.hostId && !room.anyoneCanStart) {
+      throw new RoomError("Solo el host puede empezar todavía");
+    }
+    if (!player.poolReady) throw new RoomError("Acepta antes tu pool");
+    const players = [...room.players.values()];
+    if (players.filter((p) => p.poolReady).length < 2) {
+      throw new RoomError("Hacen falta al menos 2 jugadores con su pool");
+    }
+    for (const p of players) {
+      if (p.poolReady) continue;
+      // Lo que no ha aceptado no se enseña a nadie.
+      this.releasePool(p);
+      if (p.connected) {
+        this.io.to(p.socketId).emit("error", {
+          message: "Han empezado sin tus fotos, pero puedes votar",
+        });
+      }
+    }
+    this.beginGame(room);
+  }
+
+  /** Host, en lobby: cambia el modo, las rondas o su duración. */
+  setConfig(socket: GameSocket, config: RoomConfig): void {
+    const found = this.resolve(socket.id);
+    if (found === null) throw new RoomError("No estás en una sala");
+    const { room, player } = found;
+    if (player.id !== room.hostId) throw new RoomError("Solo el host puede cambiar los ajustes");
     if (room.phase !== "lobby") throw new RoomError("La partida ya ha empezado");
-    room.config.roundDurationMs = payload.roundDurationMs;
+    room.config = config;
     this.broadcastState(room);
   }
 
@@ -321,7 +381,7 @@ export class RoomManager {
     this.closeRoundIfAllVoted(room);
   }
 
-  /** Host, en results: vuelve a la fase pools; cada jugador vuelve a subir archivos. */
+  /** Host, en results: todos al lobby, donde pueden entrar otros y cambiar los ajustes. */
   async playAgain(socket: GameSocket): Promise<void> {
     const found = this.resolve(socket.id);
     if (found === null) throw new RoomError("No estás en una sala");
@@ -338,15 +398,13 @@ export class RoomManager {
     // Quien se fue durante la partida no vuelve a la revancha: si se quedara en
     // el mapa, la sala no podría destruirse cuando el resto se desconecte.
     for (const p of [...room.players.values()]) {
-      if (!p.connected) this.removePlayer(room, p);
+      if (!isPresent(p)) this.removePlayer(room, p);
     }
     for (const p of room.players.values()) {
       p.score = 0;
       p.poolReady = false;
     }
-    // Sin rivales no hay revancha: al lobby, donde pueden entrar otros.
-    if (room.players.size < 2) room.phase = "lobby";
-    else this.enterPools(room);
+    room.phase = "lobby";
     this.broadcastState(room);
   }
 
@@ -420,7 +478,7 @@ export class RoomManager {
 
   /** Recoloca la sala cuando alguien se va: host, votos, arranque o cierre. */
   private afterDeparture(room: Room): void {
-    const alive = [...room.players.values()].some((p) => p.connected || p.expiryTimer !== null);
+    const alive = [...room.players.values()].some(isPresent);
     if (!alive) {
       this.destroy(room);
       return;
@@ -431,6 +489,7 @@ export class RoomManager {
         this.releasePool(p);
         p.poolReady = false;
       }
+      this.clearPatience(room);
       room.phase = "lobby";
       this.io.to(room.code).emit("error", { message: "Los demás se han ido: vuelves al lobby" });
     }
@@ -446,6 +505,18 @@ export class RoomManager {
     for (const p of room.players.values()) {
       if (!p.connected) this.scheduleExpiry(room, p);
     }
+    this.clearPatience(room);
+    room.patienceTimer = setTimeout(() => {
+      room.patienceTimer = null;
+      room.anyoneCanStart = true;
+      this.broadcastState(room);
+    }, PATIENCE_MS);
+  }
+
+  private clearPatience(room: Room): void {
+    if (room.patienceTimer !== null) clearTimeout(room.patienceTimer);
+    room.patienceTimer = null;
+    room.anyoneCanStart = false;
   }
 
   private connectedPlayers(room: Room): ServerPlayer[] {
@@ -575,6 +646,11 @@ export class RoomManager {
     const all = [...room.players.values()];
     const allReady = all.every((p) => p.pool !== null && p.poolReady);
     if (!allReady) return;
+    this.beginGame(room);
+  }
+
+  private beginGame(room: Room): void {
+    const all = [...room.players.values()];
     const pools = new Map(all.map((p) => [p.id, p.pool ?? []]));
     room.rounds = buildRounds(pools, room.config.rounds);
     if (room.rounds.length === 0) {
@@ -585,6 +661,7 @@ export class RoomManager {
       this.io.to(room.code).emit("error", { message: "No hay suficientes medios para jugar" });
       return;
     }
+    this.clearPatience(room);
     for (const p of room.players.values()) p.score = 0;
     room.roundIndex = 0;
     room.phase = "playing";
@@ -688,6 +765,7 @@ export class RoomManager {
   private destroy(room: Room): void {
     if (room.roundTimer !== null) clearTimeout(room.roundTimer);
     if (room.gapTimer !== null) clearTimeout(room.gapTimer);
+    this.clearPatience(room);
     for (const player of [...room.players.values()]) this.removePlayer(room, player);
     this.rooms.delete(room.code);
   }
@@ -712,7 +790,9 @@ export class RoomManager {
       config: room.config,
       phase: room.phase,
       players: [...room.players.values()].map(toPublicPlayer),
-      ...(room.phase === "pools" ? { poolSize: room.poolSize } : {}),
+      ...(room.phase === "pools"
+        ? { poolSize: room.poolSize, anyoneCanStart: room.anyoneCanStart }
+        : {}),
       ...(room.rounds.length > 0
         ? { currentRound: room.roundIndex, totalRounds: room.rounds.length }
         : {}),

@@ -70,5 +70,7 @@ export const roomStateSchema = z.object({
   totalRounds: z.number().int().positive().optional(),
   /** Archivos por jugador; se congela al empezar la fase pools. */
   poolSize: z.number().int().positive().optional(),
+  /** La espera se alarga: cualquiera que esté listo puede empezar, no solo el host. */
+  anyoneCanStart: z.boolean().optional(),
 });
 export type RoomState = z.infer<typeof roomStateSchema>;

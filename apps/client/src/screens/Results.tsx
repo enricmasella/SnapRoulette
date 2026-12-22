@@ -55,12 +55,18 @@ export function ResultsScreen({ game }: { game: SnapGame }) {
       </section>
 
       <section className="mt-auto flex flex-col gap-3">
+        <p className="text-center text-sm text-muted">
+          ¿Falta alguien? Ya puede entrar con el código{" "}
+          <strong className="font-display tracking-widest text-lime">{room.code}</strong>
+        </p>
         {isHost ? (
           <Button onClick={game.playAgain} disabled={!game.connected}>
             Jugar de nuevo
           </Button>
         ) : (
-          <p className="text-center text-sm text-muted">Esperando a que el host reinicie…</p>
+          <p className="text-center text-sm text-muted">
+            Esperando a que el host prepare la revancha…
+          </p>
         )}
         <Button variant="ghost" onClick={game.leaveRoom}>
           Salir

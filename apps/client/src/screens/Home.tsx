@@ -2,23 +2,22 @@ import { useEffect, useState } from "react";
 
 import { type GameMode, ROUND_DURATION_MS, type RoomConfig } from "@snaproulette/shared";
 
+import { ModePicker, RangeField } from "../components/RoomConfigFields";
 import { Button, Card, Logo, TextInput } from "../components/ui";
 import { AVATARS, type SnapGame } from "../lib/useSnapGame";
 
-const MODES: { value: GameMode; label: string }[] = [
-  { value: "photos", label: "📷 Fotos" },
-  { value: "videos", label: "🎬 Vídeos" },
-  { value: "mixed", label: "🎲 Mixto" },
-];
+/** Código que viene en el enlace de invitación, o cadena vacía. */
+function codeFromUrl(): string {
+  const params = new URLSearchParams(window.location.search);
+  return (params.get("room") || params.get("code") || "").trim().toUpperCase().slice(0, 5);
+}
 
 export function HomeScreen({ game }: { game: SnapGame }) {
   const [name, setName] = useState(game.guestName);
   const [avatar, setAvatar] = useState(game.guestAvatar);
-  const [code, setCode] = useState(() => {
-    if (typeof window === "undefined") return "";
-    const params = new URLSearchParams(window.location.search);
-    return (params.get("room") || params.get("code") || "").trim().toUpperCase().slice(0, 5);
-  });
+  const [code, setCode] = useState(codeFromUrl);
+  /** Quien llega por un enlace solo quiere entrar: el resto queda a un toque. */
+  const [invited, setInvited] = useState(() => codeFromUrl().length >= 4);
   const [mode, setMode] = useState<GameMode>("mixed");
   const [rounds, setRounds] = useState(10);
   const [busy, setBusy] = useState<"create" | "join" | null>(null);
@@ -103,75 +102,61 @@ export function HomeScreen({ game }: { game: SnapGame }) {
         </Card>
       </section>
 
-      <section aria-label="Crear sala">
-        <Card className="flex flex-col gap-4 p-4">
-          <h2 className="font-display text-lg font-semibold">Crear sala</h2>
-          <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Modo</p>
-            <fieldset className="grid grid-cols-3 gap-2" aria-label="Modo de juego">
-              {MODES.map((m) => (
-                <button
-                  key={m.value}
-                  type="button"
-                  onClick={() => setMode(m.value)}
-                  aria-pressed={mode === m.value}
-                  className={`h-12 rounded-xl border text-sm font-semibold transition-colors ${
-                    mode === m.value
-                      ? "border-lime bg-lime/10 text-lime"
-                      : "border-line bg-surface-2 text-ink hover:border-muted"
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </fieldset>
-          </div>
-          <div>
-            <div className="mb-2 flex items-center justify-between">
-              <label
-                htmlFor="rounds"
-                className="text-xs font-semibold uppercase tracking-wide text-muted"
-              >
-                Rondas
-              </label>
-              <span className="font-display text-sm font-semibold text-lime">{rounds}</span>
-            </div>
-            <input
-              id="rounds"
-              type="range"
-              min={3}
-              max={20}
-              value={rounds}
-              onChange={(event) => setRounds(Number(event.target.value))}
-              className="w-full accent-lime"
-            />
-          </div>
-          <Button onClick={onCreate} disabled={!nameOk || !game.connected || busy !== null}>
-            {busy === "create" ? "Creando…" : "Crear partida"}
+      {invited ? (
+        <section aria-label="Invitación" className="flex flex-col gap-3">
+          <p className="text-center text-sm text-muted">
+            Te han invitado a la sala{" "}
+            <strong className="font-display text-base tracking-widest text-lime">{code}</strong>
+          </p>
+          <Button onClick={onJoin} disabled={!nameOk || !game.connected || busy !== null}>
+            {busy === "join" ? "Entrando…" : "Entrar en la sala"}
           </Button>
-        </Card>
-      </section>
+          <Button variant="ghost" onClick={() => setInvited(false)} disabled={busy !== null}>
+            Crear mi propia sala
+          </Button>
+        </section>
+      ) : (
+        <>
+          <section aria-label="Crear sala">
+            <Card className="flex flex-col gap-4 p-4">
+              <h2 className="font-display text-lg font-semibold">Crear sala</h2>
+              <ModePicker value={mode} onChange={setMode} />
+              <RangeField
+                id="rounds"
+                label="Rondas"
+                min={3}
+                max={20}
+                value={rounds}
+                onChange={setRounds}
+              />
+              <Button onClick={onCreate} disabled={!nameOk || !game.connected || busy !== null}>
+                {busy === "create" ? "Creando…" : "Crear partida"}
+              </Button>
+            </Card>
+          </section>
 
-      <section aria-label="Unirse a una sala">
-        <Card className="flex flex-col gap-3 p-4">
-          <h2 className="font-display text-lg font-semibold">Unirse</h2>
-          <TextInput
-            value={code}
-            onChange={(event) => setCode(event.target.value.toUpperCase())}
-            maxLength={6}
-            placeholder="Código de sala"
-            autoCapitalize="characters"
-            autoComplete="off"
-          />
-          <Button
-            variant="ghost"
-            onClick={onJoin}
-            disabled={!nameOk || !codeOk || !game.connected || busy !== null}
-          >
-            {busy === "join" ? "Entrando…" : "Entrar con código"}
-          </Button>
-        </Card>
-      </section>
+          <section aria-label="Unirse a una sala">
+            <Card className="flex flex-col gap-3 p-4">
+              <h2 className="font-display text-lg font-semibold">Unirse</h2>
+              <TextInput
+                value={code}
+                onChange={(event) => setCode(event.target.value.toUpperCase())}
+                maxLength={6}
+                placeholder="Código de sala"
+                autoCapitalize="characters"
+                autoComplete="off"
+              />
+              <Button
+                variant="ghost"
+                onClick={onJoin}
+                disabled={!nameOk || !codeOk || !game.connected || busy !== null}
+              >
+                {busy === "join" ? "Entrando…" : "Entrar con código"}
+              </Button>
+            </Card>
+          </section>
+        </>
+      )}
 
       <footer className="flex items-center justify-center gap-2 pb-4 text-xs text-muted">
         <span

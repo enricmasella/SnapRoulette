@@ -6,16 +6,16 @@ import type {
   GuessPayload,
   JoinRoomAck,
   JoinRoomPayload,
+  KickPlayerPayload,
   RoundRevealPayload,
   RoundStartPayload,
-  SetRoundDurationPayload,
   UploadItemAck,
   UploadItemPayload,
   YouAreOwnerPayload,
   YourIdPayload,
   YourPoolPayload,
 } from "./events.js";
-import type { RoomState } from "./schema.js";
+import type { RoomConfig, RoomState } from "./schema.js";
 
 /** Eventos emitidos por el cliente → escuchados por el servidor. */
 export interface ClientToServerEvents {
@@ -23,7 +23,9 @@ export interface ClientToServerEvents {
   join_room: (payload: JoinRoomPayload, ack?: (result: JoinRoomAck) => void) => void;
   leave_room: () => void;
   start_game: () => void;
-  set_round_duration: (payload: SetRoundDurationPayload) => void;
+  set_config: (payload: RoomConfig) => void;
+  kick_player: (payload: KickPlayerPayload) => void;
+  start_without_pending: () => void;
   upload_item: (payload: UploadItemPayload, ack?: (result: UploadItemAck) => void) => void;
   finish_pool: (ack?: (result: FinishPoolAck) => void) => void;
   accept_pool: () => void;
@@ -40,5 +42,6 @@ export interface ServerToClientEvents {
   you_are_owner: (payload: YouAreOwnerPayload) => void;
   round_reveal: (payload: RoundRevealPayload) => void;
   game_result: (payload: GameResultPayload) => void;
+  kicked: () => void;
   error: (payload: ErrorPayload) => void;
 }

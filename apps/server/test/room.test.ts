@@ -147,7 +147,7 @@ describe("RoomManager", () => {
 
     await harness.manager.playAgain(harness.host);
 
-    expect(lastRoomState(harness.events).phase).toBe("pools");
+    expect(lastRoomState(harness.events).phase).toBe("lobby");
     expect(harness.store.count).toBe(0);
     expect(harness.store.bytes).toBe(0);
   });
@@ -223,7 +223,7 @@ describe("RoomManager", () => {
     harness.manager.acceptPool(harness.guest);
 
     harness.manager.leave(harness.guest.id);
-    vi.advanceTimersByTime(FULL_GAME_MS);
+    vi.advanceTimersByTime(GRACE_OVER_MS);
     await harness.manager.playAgain(harness.host);
 
     const state = lastRoomState(harness.events);
@@ -419,5 +419,130 @@ describe("RoomManager", () => {
     const back = createSocket();
     harness.manager.joinRoom(back, { code: harness.code, name: "Guest", avatar: "🐼" });
     expect(sent.some((e) => e.target === back.id && e.event === "game_result")).toBe(true);
+  });
+
+  /** Tres jugadores en pools: host e invitado listos, el tercero parado. */
+  function withIdlePlayer(): Harness & { idle: GameSocket; idleId: string } {
+    const harness = createHarness();
+    const idle = createSocket();
+    harness.manager.joinRoom(idle, { code: harness.code, name: "Idle", avatar: "🐸" });
+    harness.manager.startPools(harness.host);
+    const required = lastRoomState(harness.events).poolSize ?? 0;
+    for (const socket of [harness.host, harness.guest]) {
+      uploadPool(harness.manager, socket, photoItems(required));
+      harness.manager.acceptPool(socket);
+    }
+    expect(lastRoomState(harness.events).phase).toBe("pools");
+    return { ...harness, idle, idleId: credentialsOf(idle).playerId };
+  }
+
+  it("al expulsar al que falta, la partida arranca y su socket queda libre", () => {
+    const { manager, host, events, idle, idleId } = withIdlePlayer();
+    manager.kick(host, { playerId: idleId });
+
+    expect(events.some((e) => e.target === idle.id && e.event === "kicked")).toBe(true);
+    const state = lastRoomState(events);
+    expect(state.phase).toBe("playing");
+    expect(state.players.map((p) => p.name)).toEqual(["Host", "Guest"]);
+    expect(() =>
+      manager.createRoom(idle, {
+        name: "Idle",
+        avatar: "🐸",
+        config: { mode: "photos", rounds: 3, roundDurationMs: 3_000 },
+      }),
+    ).not.toThrow();
+  });
+
+  it("solo el host expulsa, y no a sí mismo", () => {
+    const { manager, host, guest, events, idleId } = withIdlePlayer();
+    expect(() => manager.kick(guest, { playerId: idleId })).toThrow(/Solo el host/);
+    expect(() => manager.kick(host, { playerId: credentialsOf(host).playerId })).toThrow(RoomError);
+    expect(() => manager.kick(host, { playerId: "nadie" })).toThrow(RoomError);
+    expect(lastRoomState(events).players).toHaveLength(3);
+  });
+
+  it("empieza sin el que falta: no salen sus fotos, pero puede votar", () => {
+    const { manager, store, host, events, idle, idleId } = withIdlePlayer();
+    const ready = store.count;
+    manager.addPoolItem(idle, { index: 0, item: photoItem() });
+    manager.startWithoutPending(host);
+
+    expect(lastRoomState(events).phase).toBe("playing");
+    expect(lastRoomState(events).players).toHaveLength(3);
+    expect(store.count).toBe(ready);
+    expect(() =>
+      manager.guess(idle, { roundIndex: 0, guessedPlayerId: credentialsOf(host).playerId }),
+    ).not.toThrow();
+    vi.advanceTimersByTime(FULL_GAME_MS);
+    const owners = events
+      .filter((e) => e.event === "round_reveal")
+      .map((e) => (e.payload as { ownerId: string }).ownerId);
+    expect(owners).toHaveLength(3);
+    expect(owners).not.toContain(idleId);
+  });
+
+  it("si el parado es el host, a los 90 segundos puede empezar otro", () => {
+    const harness = createHarness();
+    const { manager, guest, events, code } = harness;
+    const third = createSocket();
+    manager.joinRoom(third, { code, name: "Third", avatar: "🐸" });
+    manager.startPools(harness.host);
+    const required = lastRoomState(events).poolSize ?? 0;
+    for (const socket of [guest, third]) {
+      uploadPool(manager, socket, photoItems(required));
+      manager.acceptPool(socket);
+    }
+    expect(() => manager.startWithoutPending(guest)).toThrow(/Solo el host/);
+    vi.advanceTimersByTime(90_000);
+    expect(lastRoomState(events).anyoneCanStart).toBe(true);
+    manager.startWithoutPending(guest);
+    expect(lastRoomState(events).phase).toBe("playing");
+  });
+
+  it("no empieza sin al menos dos pools aceptados", () => {
+    const harness = createHarness();
+    const { manager, host, events } = harness;
+    manager.startPools(host);
+    expect(() => manager.startWithoutPending(host)).toThrow(/Acepta antes/);
+    uploadPool(manager, host, photoItems(lastRoomState(events).poolSize ?? 0));
+    manager.acceptPool(host);
+    expect(() => manager.startWithoutPending(host)).toThrow(/al menos 2/);
+  });
+
+  it("quien llega tarde entra en los resultados y juega la revancha con otros ajustes", async () => {
+    const harness = createHarness();
+    const { manager, host, guest, events, code } = harness;
+    const late = createSocket();
+    const join = () => manager.joinRoom(late, { code, name: "Late", avatar: "🐸" });
+    startPlaying(harness);
+    expect(join).toThrow(/ya ha empezado/);
+    vi.advanceTimersByTime(FULL_GAME_MS);
+    join();
+    expect(sent.some((e) => e.target === late.id && e.event === "game_result")).toBe(true);
+
+    await manager.playAgain(host);
+    const config = { mode: "mixed" as const, rounds: 6, roundDurationMs: 8_000 };
+    expect(() => manager.setConfig(guest, config)).toThrow(/Solo el host/);
+    manager.setConfig(host, config);
+    manager.startPools(host);
+    const state = lastRoomState(events);
+    expect(state.phase).toBe("pools");
+    expect(state.config).toEqual(config);
+    expect(state.players.map((p) => p.name)).toEqual(["Host", "Guest", "Late"]);
+    expect(() => manager.setConfig(host, config)).toThrow(/ya ha empezado/);
+  });
+
+  it("la revancha guarda el sitio a quien se ha caído hace un momento", async () => {
+    const harness = createHarness();
+    const { manager, host, guest, code, events } = harness;
+    await playFullGame(harness);
+    const { playerId, token } = credentialsOf(guest);
+    manager.leave(guest.id);
+    await manager.playAgain(host);
+    expect(lastRoomState(events).players).toHaveLength(2);
+    manager.joinRoom(createSocket(), { code, name: "Guest", avatar: "🐼", playerId, token });
+    const state = lastRoomState(events);
+    expect(state.players.map((p) => [p.id, p.connected])).toContainEqual([playerId, true]);
+    expect(state.players).toHaveLength(2);
   });
 });

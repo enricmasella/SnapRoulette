@@ -4,9 +4,10 @@ import type { ChangeEvent } from "react";
 import { poolSizeFor } from "@snaproulette/shared";
 import type { GameMode, MediaItem, UploadedItem } from "@snaproulette/shared";
 
+import { KickButton } from "../components/KickButton";
 import { Lightbox } from "../components/Lightbox";
 import { MediaTile } from "../components/MediaTile";
-import { Button, Logo, Spinner } from "../components/ui";
+import { Avatar, Button, Logo, Spinner } from "../components/ui";
 import { fileToUploadedItem } from "../lib/media";
 import { usePhotoPool } from "../lib/usePhotoPool";
 import type { SnapGame } from "../lib/useSnapGame";
@@ -130,7 +131,9 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
   const missing = Math.max(0, required - photoPool.allFiles.length);
   const hasSpare = photoPool.allFiles.length > required;
   const uploaded = pool !== null && !changing && !submitting;
-  const pending = room.players.filter((p) => !p.poolReady).map((p) => p.name);
+  const pending = room.players.filter((p) => !p.poolReady);
+  const isHost = room.hostId === myId;
+  const canSkip = ready >= 2 && (isHost || room.anyoneCanStart === true);
 
   const onFallbackFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
@@ -287,28 +290,49 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
           </div>
 
           <section className="mt-auto flex flex-col gap-2 pb-2">
-            {iAmReady && (
-              <p className="text-center text-sm font-medium text-lime">
-                ✓ Pool aceptada. Esperando a {pending.join(", ")}…
-              </p>
-            )}
-            <div className="flex gap-2">
-              <Button
-                variant="ghost"
-                className="flex-1"
-                onClick={() => setChanging(true)}
-                disabled={iAmReady}
-              >
-                Cambiar
-              </Button>
-              <Button className="flex-1" onClick={game.acceptPool} disabled={iAmReady}>
-                Aceptar pool
-              </Button>
-            </div>
-            {!iAmReady && (
-              <p className="text-center text-xs text-muted">
-                Cuando aceptes ya no podrás cambiarlas.
-              </p>
+            {iAmReady ? (
+              <>
+                <p className="text-center text-sm font-medium text-lime">
+                  ✓ Pool aceptada. Faltan por terminar:
+                </p>
+                <ul className="flex flex-col gap-2">
+                  {pending.map((p) => (
+                    <li
+                      key={p.id}
+                      className="relative flex items-center gap-2 rounded-xl border border-line bg-surface p-2"
+                    >
+                      <Avatar emoji={p.avatar} size="sm" />
+                      <span className="min-w-0 truncate text-sm font-semibold">{p.name}</span>
+                      {!p.connected && <span className="text-xs text-muted">Desconectado</span>}
+                      {isHost && <KickButton name={p.name} onKick={() => game.kickPlayer(p.id)} />}
+                    </li>
+                  ))}
+                </ul>
+                {canSkip && (
+                  <>
+                    <Button onClick={game.startWithoutPending} disabled={!game.connected}>
+                      Empezar sin esperar
+                    </Button>
+                    <p className="text-center text-xs text-muted">
+                      Quien falte podrá votar, pero sus fotos no saldrán.
+                    </p>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="flex gap-2">
+                  <Button variant="ghost" className="flex-1" onClick={() => setChanging(true)}>
+                    Cambiar
+                  </Button>
+                  <Button className="flex-1" onClick={game.acceptPool}>
+                    Aceptar pool
+                  </Button>
+                </div>
+                <p className="text-center text-xs text-muted">
+                  Cuando aceptes ya no podrás cambiarlas.
+                </p>
+              </>
             )}
           </section>
         </>
