@@ -11,6 +11,8 @@ Las salas y las fotos viven en la memoria del proceso. Por eso hace falta:
 - **Una sola réplica.** Con dos, los jugadores podrían caer en servidores distintos y no encontrarse.
 - **Un servidor que no corte las conexiones.** Vercel las cierra a los 5 minutos y la reconexión puede llegar a otra instancia, que no conoce la sala: no sirve para este juego.
 
+La dirección antigua, https://snaproulette.vercel.app, redirige a Railway (`vercel.json`). Si cambia el dominio de Railway, hay que cambiarlo también ahí.
+
 ## Requisitos
 - **Node.js**: v20+ o v22+
 - **Puerto**: configurable vía variable `PORT` (por defecto `3001`).
