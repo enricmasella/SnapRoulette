@@ -9,5 +9,7 @@ export type GameSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
  * El server autoritativo decide todo; aquí solo se envían intenciones.
  */
 export function createSocket(): GameSocket {
-  return io();
+  // Sin long-polling: cada petición suelta podría caer en otra instancia del
+  // servidor (Vercel las reparte), que no conoce esta conexión.
+  return io({ transports: ["websocket"] });
 }
