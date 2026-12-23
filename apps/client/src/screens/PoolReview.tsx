@@ -1,14 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 
 import { poolSizeFor } from "@snaproulette/shared";
 import type { GameMode, MediaItem, UploadedItem } from "@snaproulette/shared";
 
-import { KickButton } from "../components/KickButton";
 import { Lightbox } from "../components/Lightbox";
-import { MediaTile } from "../components/MediaTile";
-import { Avatar, Button, Logo, Spinner } from "../components/ui";
+import { PlayerLabel } from "../components/PlayerLabel";
+import { MediaFace, Print } from "../components/Print";
+import { Button, Envelope, Loading } from "../components/ui";
+import { openAppSettings } from "../lib/gallery";
+import type { Pose } from "../lib/spring";
 import { usePhotoPool } from "../lib/usePhotoPool";
+import { useSize } from "../lib/useSize";
 import type { SnapGame } from "../lib/useSnapGame";
 
 const ACCEPT_BY_MODE: Record<GameMode, string> = {
@@ -23,6 +26,10 @@ const NOUN_BY_MODE: Record<GameMode, string> = {
   mixed: "fotos o vídeos",
 };
 
+const PRINT_RATIO = 0.8;
+const GAP = 12;
+const TILTS = [-3, 2.4, 1.8, -2.2, 3, -1.6];
+
 /** Lo sorteado aún no está en el servidor: se ve desde el propio dispositivo. */
 function toLocalMedia(item: UploadedItem, index: number): MediaItem {
   return {
@@ -33,17 +40,31 @@ function toLocalMedia(item: UploadedItem, index: number): MediaItem {
   };
 }
 
+/** La cuadrícula en la que las copias salen más grandes. */
+function gridFor(count: number, width: number, height: number) {
+  let best = { columns: 1, printWidth: 0 };
+  for (let columns = 1; columns <= count; columns += 1) {
+    const rows = Math.ceil(count / columns);
+    const cellWidth = (width - GAP * (columns + 1)) / columns;
+    const cellHeight = (height - GAP * (rows + 1)) / rows;
+    const printWidth = Math.min(cellWidth, cellHeight * PRINT_RATIO, 250);
+    if (printWidth > best.printWidth) best = { columns, printWidth };
+  }
+  return best;
+}
+
 export function PoolReviewScreen({ game }: { game: SnapGame }) {
   const { room, pool, myId, acceptPool } = game;
-  const [lightboxItem, setLightboxItem] = useState<MediaItem | null>(null);
+  const [enlarged, setEnlarged] = useState<MediaItem | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [table, tableRef] = useSize();
   const fileInput = useRef<HTMLInputElement>(null);
 
   const mode: GameMode = room?.config.mode ?? "mixed";
   const total = room?.players.length ?? 0;
   const required = room === null ? 0 : (room.poolSize ?? poolSizeFor(room.config.rounds, total));
   const photoPool = usePhotoPool({ size: required, mode, players: total });
-  const { status, items, canGrantFolder, fromFolder } = photoPool;
+  const { status, items, reach, access, fromLibrary } = photoPool;
   const iAmReady = room?.players.some((p) => p.id === myId && p.poolReady) ?? false;
 
   // El jugador ya ha aceptado al subirlo: aquí solo se confirma al servidor. Tras
@@ -54,21 +75,29 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
     acceptPool();
   }, [pool, acceptPool]);
 
-  // Si la subida falla se vuelve al pool preparado, para poder reintentarlo.
+  // Si la subida falla se vuelve a las fotos preparadas, para poder reintentarlo.
   useEffect(() => {
     if (game.errorId > 0) setSubmitting(false);
   }, [game.errorId]);
+
+  /** Cada sorteo es una mano nueva: las copias entran otra vez en la mesa. */
+  const hand = useRef({ items, number: 0 });
+  if (hand.current.items !== items) {
+    hand.current = { items, number: hand.current.number + 1 };
+  }
+  const local = useMemo(() => items.map(toLocalMedia), [items]);
 
   if (room === null) return null;
 
   const noun = NOUN_BY_MODE[mode];
   const pending = room.players.filter((p) => !p.poolReady);
-  const ready = total - pending.length;
   const isHost = room.hostId === myId;
-  const canSkip = ready >= 2 && (isHost || room.anyoneCanStart === true);
+  const canSkip = total - pending.length >= 2 && (isHost || room.anyoneCanStart === true);
   const uploading = submitting || (pool !== null && !iAmReady);
+  const handedIn = uploading || iAmReady;
   const busy = status === "granting" || status === "building";
-  const shown = iAmReady ? (pool ?? []) : items.map(toLocalMedia);
+  const prints = local.length > 0 ? local : handedIn ? (pool ?? []) : [];
+  const sent = iAmReady ? prints.length : (game.uploadProgress?.sent ?? 0);
 
   const pickFiles = () => fileInput.current?.click();
   const onFiles = (event: ChangeEvent<HTMLInputElement>) => {
@@ -82,15 +111,42 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
     game.uploadPool(items);
   };
 
-  return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-4 px-5 py-8">
-      <header className="flex items-center justify-between">
-        <Logo className="text-xl" />
-        <span className="rounded-full bg-surface-2 px-3 py-1 text-xs font-semibold text-muted">
-          {ready}/{total} listos
-        </span>
-      </header>
+  const { width, height } = table;
+  const count = Math.max(1, prints.length === 0 ? required : prints.length);
+  const { columns, printWidth } = gridFor(count, width, height);
+  const printHeight = printWidth / PRINT_RATIO;
+  const rows = Math.ceil(count / columns);
+  const spot = (index: number): Pose => {
+    const row = Math.floor(index / columns);
+    const inRow = Math.min(columns, count - row * columns);
+    const stepX = Math.min(width / columns, printWidth + GAP * 3);
+    const stepY = Math.min(height / rows, printHeight + GAP * 2);
+    return {
+      x: width / 2 + ((index % columns) - (inRow - 1) / 2) * stepX,
+      y: height / 2 + (row - (rows - 1) / 2) * stepY + (index % 2 === 0 ? -3 : 3),
+      r: TILTS[index % TILTS.length] ?? 0,
+    };
+  };
+  /** Ya subida: metida en el sobre, asomando por arriba. */
+  const tucked = (index: number): Pose => {
+    const spread = (index - (count - 1) / 2) / Math.max(1, count - 1);
+    const scale = Math.min(1.25, (height * 0.62) / printHeight, (width * 0.5) / printWidth);
+    return {
+      x: width / 2 + spread * width * 0.44,
+      y: height - printHeight * scale * 0.3 + Math.abs(spread) * 24,
+      r: spread * 24,
+      scale,
+    };
+  };
 
+  let title = `Vas a poner ${required} ${noun}`;
+  if (handedIn) title = iAmReady ? "Tus fotos ya están dentro" : "Metiéndolas en el sobre";
+  else if (status === "granting") title = "Acepta el permiso";
+  else if (status === "building") title = "Sacando fotos al azar";
+  else if (status === "ready") title = "Te han tocado estas";
+
+  return (
+    <main className="screen pool">
       <input
         ref={fileInput}
         type="file"
@@ -99,141 +155,165 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
         hidden
         onChange={onFiles}
       />
+      <h1>{title}</h1>
 
-      <section>
-        <h2 className="font-display text-lg font-semibold">Tu pool</h2>
-        <p className="text-sm text-muted">
-          {iAmReady || uploading
-            ? "Estas podrán caer en las rondas."
-            : status === "ready"
-              ? "Sorteada al azar. Nadie la ve hasta que la aceptes."
-              : `El juego sortea ${required} ${noun} de tu galería.`}
-        </p>
-      </section>
+      <div ref={tableRef} className="pool-table">
+        {width > 0 &&
+          (prints.length > 0
+            ? prints.map((item, i) => {
+                const away = i < sent && handedIn;
+                const leaving = busy && !handedIn;
+                const pose = away
+                  ? tucked(i)
+                  : leaving
+                    ? { ...spot(i), x: -printWidth * 1.5, r: -50 }
+                    : spot(i);
+                return (
+                  <Print
+                    key={`${hand.current.number}-${item.id}`}
+                    width={printWidth}
+                    height={printHeight}
+                    from={{ x: width + printWidth, y: height * 0.9, r: 70 }}
+                    delay={i * 70}
+                    pose={pose}
+                  >
+                    <MediaFace item={item} />
+                    {!handedIn && (
+                      <button
+                        type="button"
+                        className="print-open"
+                        aria-label={`Ampliar la ${i + 1}`}
+                        onClick={() => setEnlarged(item)}
+                      />
+                    )}
+                  </Print>
+                );
+              })
+            : Array.from({ length: count }, (_, i) => (
+                // Copias boca abajo: todavía no se sabe qué va a salir.
+                <Print
+                  // biome-ignore lint/suspicious/noArrayIndexKey: son todas iguales
+                  key={`blank-${i}`}
+                  width={printWidth}
+                  height={printHeight}
+                  className={`print-blank ${busy ? "print-shuffling" : ""}`}
+                  from={{ x: width / 2, y: -printHeight * 1.5, r: 0 }}
+                  delay={i * 50}
+                  pose={busy ? { x: width / 2, y: height / 2, r: (i - count / 2) * 5 } : spot(i)}
+                />
+              )))}
+      </div>
 
-      {uploading ? (
-        <section className="flex flex-col items-center gap-3 py-10">
-          <Spinner />
-          <p className="text-sm text-muted">
-            {game.uploadProgress === null
-              ? "Subiendo tu pool…"
-              : `Subiendo ${game.uploadProgress.sent} de ${game.uploadProgress.total}…`}
-          </p>
-        </section>
-      ) : busy && !iAmReady ? (
-        <section className="flex flex-col items-center gap-3 py-10">
-          <Spinner />
-          <p className="text-sm text-muted">
-            {status === "granting" ? "Esperando tu permiso…" : "Sorteando tu pool…"}
-          </p>
-        </section>
-      ) : (
-        shown.length > 0 && (
-          <div className="grid grid-cols-2 gap-2" aria-label="Tu pool">
-            {shown.map((item) => (
-              <MediaTile key={item.id} item={item} onClick={() => setLightboxItem(item)} />
-            ))}
-          </div>
-        )
-      )}
-
-      {iAmReady ? (
-        <section className="mt-auto flex flex-col gap-2 pb-2">
-          <p className="text-center text-sm font-medium text-lime">
-            ✓ Pool aceptada. Faltan por terminar:
-          </p>
-          <ul className="flex flex-col gap-2">
-            {pending.map((p) => (
-              <li
-                key={p.id}
-                className="relative flex items-center gap-2 rounded-xl border border-line bg-surface p-2"
-              >
-                <Avatar emoji={p.avatar} size="sm" />
-                <span className="min-w-0 truncate text-sm font-semibold">{p.name}</span>
-                {!p.connected && <span className="text-xs text-muted">Desconectado</span>}
-                {isHost && <KickButton name={p.name} onKick={() => game.kickPlayer(p.id)} />}
-              </li>
-            ))}
-          </ul>
-          {canSkip && (
+      {handedIn ? (
+        <Envelope className="pool-envelope">
+          {uploading ? (
+            <Loading>
+              {game.uploadProgress === null
+                ? "Un momento"
+                : `${game.uploadProgress.sent} de ${game.uploadProgress.total}`}
+            </Loading>
+          ) : (
             <>
-              <Button onClick={game.startWithoutPending} disabled={!game.connected}>
-                Empezar sin esperar
-              </Button>
-              <p className="text-center text-xs text-muted">
-                Quien falte podrá votar, pero sus fotos no saldrán.
+              <p className="envelope-lead">
+                {pending.length === 1 ? "Solo falta una persona" : `Faltan ${pending.length}`}
               </p>
+              <ul className="labels">
+                {pending.map((p) => (
+                  <PlayerLabel
+                    key={p.id}
+                    player={p}
+                    isMe={false}
+                    onKick={isHost ? () => game.kickPlayer(p.id) : undefined}
+                  />
+                ))}
+              </ul>
+              {canSkip && (
+                <>
+                  <Button look="sun" onClick={game.startWithoutPending} disabled={!game.connected}>
+                    Empezar sin esperar
+                  </Button>
+                  <p className="envelope-note">
+                    Quien falte podrá votar, pero sus fotos no saldrán.
+                  </p>
+                </>
+              )}
             </>
           )}
-        </section>
+        </Envelope>
       ) : (
-        !uploading &&
-        !busy && (
-          <section className={`flex flex-col gap-2 pb-2 ${status === "idle" ? "py-6" : "mt-auto"}`}>
-            {photoPool.message !== null && (
-              <p role="alert" className="pb-1 text-center text-sm text-danger">
-                {photoPool.message}
-              </p>
-            )}
-            {status === "ready" ? (
-              <>
+        <footer>
+          {photoPool.message !== null && (
+            <p role="alert" className="warning">
+              {photoPool.message}
+            </p>
+          )}
+          {status === "ready" ? (
+            <>
+              {access === "some" && (
+                <p>Salen solo de las fotos que has marcado. Con todas hay más sorpresa.</p>
+              )}
+              <div className="row">
                 <Button onClick={accept} disabled={!game.connected}>
-                  Aceptar pool
+                  Me las quedo
                 </Button>
                 {photoPool.canReroll && (
-                  <Button variant="ghost" onClick={photoPool.reroll}>
-                    🎲 Sortear otra pool
+                  <Button look="plain" onClick={photoPool.reroll}>
+                    Sacar otras
                   </Button>
                 )}
-                <Button variant="ghost" onClick={fromFolder ? photoPool.changeFolder : pickFiles}>
-                  {fromFolder ? "Usar otra carpeta" : "Añadir más fotos al sorteo"}
+              </div>
+              {access === "some" ? (
+                <Button look="plain" onClick={photoPool.grantAccess}>
+                  Cambiar el permiso
                 </Button>
-                <p className="text-center text-xs text-muted">
-                  Cuando aceptes ya no podrás cambiarla.
-                </p>
-              </>
-            ) : canGrantFolder ? (
-              <>
-                <Button
-                  onClick={
-                    status === "partial" && fromFolder
+              ) : reach !== "gallery" ? (
+                <Button look="plain" onClick={fromLibrary ? photoPool.changeFolder : pickFiles}>
+                  {fromLibrary ? "Usar otra carpeta" : "Añadir más fotos"}
+                </Button>
+              ) : null}
+            </>
+          ) : busy ? null : reach === "picked" ? (
+            <>
+              <Button onClick={pickFiles}>
+                {status === "partial" ? "Añadir más" : "Elegir de la galería"}
+              </Button>
+              <p>
+                Marca {required} o más: cuantas más marques, más sorpresa. Este navegador no deja
+                dar permiso a todas de una vez.
+              </p>
+            </>
+          ) : (
+            <>
+              <Button
+                onClick={
+                  access === "blocked"
+                    ? openAppSettings
+                    : status === "partial" && fromLibrary && reach === "folder"
                       ? photoPool.changeFolder
                       : photoPool.grantAccess
-                  }
-                >
-                  📸 Dar acceso a mis fotos
-                </Button>
-                <Button variant="ghost" onClick={pickFiles}>
-                  Elegir a mano
-                </Button>
-                <p className="pt-1 text-center text-xs text-muted">
-                  Elige la carpeta de tu cámara (en Android, DCIM) y acepta el permiso. La próxima
-                  vez el juego intentará usarla sin volver a preguntarte por la carpeta.
-                </p>
-              </>
-            ) : (
-              <>
-                <Button onClick={pickFiles}>
-                  {status === "partial" ? "Añadir más" : "📸 Elegir de la galería"}
-                </Button>
-                <p className="pt-1 text-center text-xs text-muted">
-                  Este navegador no permite dar acceso a toda la galería. Marca {required} o más:
-                  cuantas más marques, más variado será el sorteo.
-                </p>
-              </>
-            )}
-            {status !== "ready" && (
-              <p className="text-center text-xs text-muted">
-                Las fotos se reducen y se les quita la ubicación antes de subirlas.
-              </p>
-            )}
-          </section>
-        )
+                }
+              >
+                {access === "blocked" ? "Abrir los ajustes" : "Dar acceso a mis fotos"}
+              </Button>
+              <Button look="plain" onClick={pickFiles}>
+                Elegirlas yo
+              </Button>
+              {access === "blocked" ? (
+                <p>En Permisos, Fotos y vídeos, marca «Permitir todo» y vuelve.</p>
+              ) : reach === "folder" ? (
+                <p>Elige la carpeta de tu cámara (en Android, DCIM) y acepta el permiso.</p>
+              ) : (
+                <p>Acepta el permiso para todas y el juego saca unas cuantas al azar.</p>
+              )}
+            </>
+          )}
+          {status !== "ready" && !busy && (
+            <p className="fine">Se reducen y se les quita la ubicación antes de subirlas.</p>
+          )}
+        </footer>
       )}
 
-      {lightboxItem !== null && (
-        <Lightbox item={lightboxItem} onClose={() => setLightboxItem(null)} />
-      )}
+      {enlarged !== null && <Lightbox item={enlarged} onClose={() => setEnlarged(null)} />}
     </main>
   );
 }

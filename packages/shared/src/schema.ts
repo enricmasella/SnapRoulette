@@ -50,6 +50,9 @@ export type Player = z.infer<typeof playerSchema>;
 /** Duración de revelado de cada ronda (envío también al cliente para countdown). */
 export const ROUND_DURATION_MS = 5_000;
 
+/** Puntos por ronda para el dueño de la foto, vote lo que vote. */
+export const OWNER_BONUS = 50;
+
 export const roomConfigSchema = z.object({
   mode: gameModeSchema,
   rounds: z.number().int().min(3).max(20),

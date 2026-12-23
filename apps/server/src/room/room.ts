@@ -8,6 +8,7 @@ import {
   type KickPlayerPayload,
   MAX_UPLOAD_BYTES,
   type MediaItem,
+  OWNER_BONUS,
   type Player,
   type RoomConfig,
   type RoomPhase,
@@ -22,7 +23,7 @@ import type { ClientToServerEvents, ServerToClientEvents } from "@snaproulette/s
 import type { Socket } from "socket.io";
 import type { Server } from "socket.io";
 
-import { OWNER_BONUS, type RoundItem, buildRounds, scoreFor } from "../game/logic.js";
+import { type RoundItem, buildRounds, scoreFor } from "../game/logic.js";
 import { detectMediaType, getMimeType } from "../media/sniff.js";
 import { type MediaStore, MediaStoreFullError, type StoredMediaRef } from "../media/store.js";
 import { randomInt } from "../util/random.js";
@@ -226,7 +227,7 @@ export class RoomManager {
     const found = this.resolve(socket.id);
     if (found === null) throw new RoomError("No estás en una sala");
     const { room, player } = found;
-    if (player.id !== room.hostId) throw new RoomError("Solo el host puede empezar");
+    if (player.id !== room.hostId) throw new RoomError("Solo el anfitrión puede empezar");
     if (room.phase !== "lobby") throw new RoomError("La partida ya ha empezado");
     if (this.connectedPlayers(room).length < 2) {
       throw new RoomError("Necesitas al menos 2 jugadores");
@@ -240,7 +241,7 @@ export class RoomManager {
     const found = this.resolve(socket.id);
     if (found === null) throw new RoomError("No estás en una sala");
     const { room, player } = found;
-    if (player.id !== room.hostId) throw new RoomError("Solo el host puede expulsar");
+    if (player.id !== room.hostId) throw new RoomError("Solo el anfitrión puede echar a alguien");
     if (room.phase === "playing") throw new RoomError("Espera a que termine la partida");
     const target = room.players.get(payload.playerId);
     if (target === undefined) throw new RoomError("Ese jugador ya no está en la sala");
@@ -260,7 +261,7 @@ export class RoomManager {
     const { room, player } = found;
     if (room.phase !== "pools") throw new RoomError("La partida ya ha empezado");
     if (player.id !== room.hostId && !room.anyoneCanStart) {
-      throw new RoomError("Solo el host puede empezar todavía");
+      throw new RoomError("Solo el anfitrión puede empezar todavía");
     }
     if (!player.poolReady) throw new RoomError("Acepta antes tu pool");
     const players = [...room.players.values()];
@@ -285,7 +286,8 @@ export class RoomManager {
     const found = this.resolve(socket.id);
     if (found === null) throw new RoomError("No estás en una sala");
     const { room, player } = found;
-    if (player.id !== room.hostId) throw new RoomError("Solo el host puede cambiar los ajustes");
+    if (player.id !== room.hostId)
+      throw new RoomError("Solo el anfitrión puede cambiar los ajustes");
     if (room.phase !== "lobby") throw new RoomError("La partida ya ha empezado");
     room.config = config;
     this.broadcastState(room);
@@ -386,7 +388,7 @@ export class RoomManager {
     const found = this.resolve(socket.id);
     if (found === null) throw new RoomError("No estás en una sala");
     const { room, player } = found;
-    if (player.id !== room.hostId) throw new RoomError("Solo el host puede empezar de nuevo");
+    if (player.id !== room.hostId) throw new RoomError("Solo el anfitrión puede empezar de nuevo");
     if (room.phase !== "results") throw new RoomError("La partida no ha terminado");
     room.rounds = [];
     room.result = null;

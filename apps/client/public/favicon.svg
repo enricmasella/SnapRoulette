@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="SnapRoulette">
-  <rect width="64" height="64" rx="16" fill="#0b0d10"/>
-  <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" fill="none" stroke="#2a3148"/>
-  <g transform="rotate(-12 32 32)">
-    <rect x="18" y="18" width="28" height="28" rx="8" fill="#c8f542"/>
-    <circle cx="26" cy="26" r="3" fill="#0b0d10"/>
-    <circle cx="38" cy="38" r="3" fill="#0b0d10"/>
-    <circle cx="26" cy="38" r="3" fill="#0b0d10"/>
+  <rect width="64" height="64" fill="#e2bb55"/>
+  <g transform="rotate(-9 32 32)">
+    <rect x="20" y="17" width="34" height="42" fill="#a88126"/>
+    <rect x="14" y="10" width="34" height="42" fill="#fbfaf6"/>
+    <rect x="18" y="14" width="26" height="34" fill="#26386f"/>
+    <path d="M25.5 26.5a5.5 5.5 0 1 1 8 4.9c-1.7.9-2.5 1.800-2.500 3.600v1" fill="none" stroke="#fbfaf6" stroke-width="4"/>
+    <rect x="29" y="39" width="4" height="4" fill="#fbfaf6"/>
   </g>
 </svg>

@@ -1,54 +1,34 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import type { MediaItem } from "@snaproulette/shared";
 
+import { CloseIcon } from "./ui";
+
 export function Lightbox({ item, onClose }: { item: MediaItem; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    dialog.current?.showModal(); // Escape y el foco los lleva el navegador
+  }, []);
 
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: con teclado se cierra con Escape o con el botón
     <dialog
-      open
-      aria-modal="true"
-      aria-label="Medio ampliado"
-      className="fixed inset-0 z-50 m-0 flex h-full w-full items-center justify-center rounded-none bg-night/95 p-4"
+      ref={dialog}
+      className="lightbox"
+      aria-label="Foto ampliada"
+      onClose={onClose}
       onClick={(event) => event.target === event.currentTarget && onClose()}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
-      }}
     >
-      <button
-        type="button"
-        aria-label="Cerrar"
-        onClick={onClose}
-        className="absolute right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full bg-surface-2 text-ink"
-      >
-        ✕
+      {item.kind === "video" ? (
+        // biome-ignore lint/a11y/useMediaCaption: vídeo casero del propio jugador
+        <video src={item.url} controls autoPlay playsInline />
+      ) : (
+        <img src={item.url} alt="" />
+      )}
+      <button type="button" className="icon-button" aria-label="Cerrar" onClick={onClose}>
+        <CloseIcon />
       </button>
-      <div className="max-h-full max-w-full">
-        {item.kind === "video" ? (
-          <video
-            src={item.url}
-            controls
-            autoPlay
-            playsInline
-            className="max-h-[80dvh] max-w-full rounded-2xl"
-          >
-            <track kind="captions" src="data:text/vtt,WEBVTT" label="Sin subtítulos" />
-          </video>
-        ) : (
-          <img
-            src={item.url}
-            alt="Foto ampliada"
-            className="max-h-[80dvh] max-w-full rounded-2xl object-contain"
-          />
-        )}
-      </div>
     </dialog>
   );
 }

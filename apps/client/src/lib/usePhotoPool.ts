@@ -4,6 +4,7 @@ import { MAX_MEDIA_STORE_BYTES } from "@snaproulette/shared";
 import type { GameMode, UploadedItem } from "@snaproulette/shared";
 
 import { loadDirectory, saveDirectory } from "./directoryStore";
+import { type GalleryAccess, type GalleryFile, IN_APP, openGallery } from "./gallery";
 import { fileToUploadedItem, isPhotoFile, isTooBig, isVideoFile, mediaKindFromName } from "./media";
 
 /**
@@ -36,11 +37,11 @@ declare global {
   }
 }
 
-/** Un archivo ya abierto o, si viene de una carpeta, la forma de abrirlo. */
-type Source = File | FileSystemFileHandle;
+/** Un archivo ya abierto o, si viene de una carpeta o de la app, la forma de abrirlo. */
+type Source = File | FileSystemFileHandle | GalleryFile;
 
 /**
- * - `granting`: el navegador está pidiendo permiso.
+ * - `granting`: el navegador o la app están pidiendo permiso.
  * - `building`: buscando y preparando las fotos.
  * - `partial`: no hay suficientes para completar el pool.
  */
@@ -56,15 +57,20 @@ export interface PhotoPoolOptions {
 
 export interface PhotoPoolController {
   status: PhotoPoolStatus;
-  /** El navegador puede dar acceso a una carpeta entera (Android y ordenador). */
-  canGrantFolder: boolean;
-  /** Las fotos salen de una carpeta con permiso, no de una selección a mano. */
-  fromFolder: boolean;
+  /**
+   * A qué se puede pedir acceso: a la galería entera (app de Android), a una
+   * carpeta (Chrome en Android y ordenador) o solo a fotos marcadas a mano.
+   */
+  reach: "gallery" | "folder" | "picked";
+  /** Las fotos salen de la galería o carpeta con permiso, no de una selección a mano. */
+  fromLibrary: boolean;
+  /** Permiso de la galería en la app; `null` hasta que se pide. */
+  access: GalleryAccess | null;
   items: UploadedItem[];
   /** Hay más archivos que los que caben: tiene sentido volver a sortear. */
   canReroll: boolean;
   message: string | null;
-  /** Pide permiso para la carpeta de fotos; con uno guardado no la vuelve a pedir. */
+  /** Pide permiso para la galería o la carpeta; con una guardada no la vuelve a pedir. */
   grantAccess: () => void;
   /** Vuelve a elegir carpeta aunque ya haya una guardada. */
   changeFolder: () => void;
@@ -76,7 +82,8 @@ export interface PhotoPoolController {
 
 interface PhotoPoolState {
   status: PhotoPoolStatus;
-  fromFolder: boolean;
+  fromLibrary: boolean;
+  access: GalleryAccess | null;
   items: UploadedItem[];
   canReroll: boolean;
   message: string | null;
@@ -84,7 +91,8 @@ interface PhotoPoolState {
 
 const INITIAL_STATE: PhotoPoolState = {
   status: "idle",
-  fromFolder: false,
+  fromLibrary: false,
+  access: null,
   items: [],
   canReroll: false,
   message: null,
@@ -155,7 +163,10 @@ async function listMedia(dir: FileSystemDirectoryHandle, mode: GameMode): Promis
  */
 export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPoolController {
   const [state, setState] = useState<PhotoPoolState>(INITIAL_STATE);
-  const [canGrantFolder] = useState(canPickFolder);
+  const [reach] = useState((): PhotoPoolController["reach"] => {
+    if (IN_APP) return "gallery";
+    return canPickFolder() ? "folder" : "picked";
+  });
   const optsRef = useRef({ size, mode, players });
   optsRef.current = { size, mode, players };
   const libraryRef = useRef<Source[]>([]);
@@ -165,12 +176,12 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
   /** Cada sorteo invalida al anterior, y desmontar la pantalla los invalida todos. */
   const runRef = useRef(0);
 
-  const build = useCallback(async (fromFolder: boolean): Promise<void> => {
+  const build = useCallback(async (fromLibrary: boolean): Promise<void> => {
     runRef.current += 1;
     const run = runRef.current;
     const { size: wanted, mode: wantedMode, players: sharing } = optsRef.current;
     const seen = seenRef.current;
-    setState((prev) => ({ ...prev, status: "building", fromFolder, message: null }));
+    setState((prev) => ({ ...prev, status: "building", fromLibrary, message: null }));
 
     const budget = ROOM_BYTES / Math.max(1, sharing);
     const items: UploadedItem[] = [];
@@ -223,25 +234,26 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
     }
 
     const missing = wanted - items.length;
-    setState({
+    setState((prev) => ({
+      ...prev,
       status: missing > 0 ? "partial" : "ready",
-      fromFolder,
+      fromLibrary,
       items,
       canReroll: libraryRef.current.length > wanted,
       message:
         missing <= 0
           ? null
-          : fromFolder
-            ? `En esa carpeta solo hay ${items.length} que sirvan y hacen falta ${wanted}.`
-            : `${missing === 1 ? "Falta 1" : `Faltan ${missing}`} para completar tu pool.`,
-    });
+          : fromLibrary
+            ? `Ahí solo hay ${items.length} que sirvan y hacen falta ${wanted}.`
+            : `${missing === 1 ? "Falta 1" : `Faltan ${missing}`} para completar las tuyas.`,
+    }));
   }, []);
 
   const readFolder = useCallback(
     async (dir: FileSystemDirectoryHandle): Promise<void> => {
       runRef.current += 1;
       const run = runRef.current;
-      setState({ ...INITIAL_STATE, status: "building", fromFolder: true });
+      setState({ ...INITIAL_STATE, status: "building", fromLibrary: true });
       try {
         const library = await listMedia(dir, optsRef.current.mode);
         if (runRef.current !== run) return;
@@ -253,6 +265,34 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
         savedDirRef.current = null;
         if (runRef.current !== run) return;
         setState({ ...INITIAL_STATE, message: "No se pudo leer esa carpeta. Elígela otra vez." });
+      }
+    },
+    [build],
+  );
+
+  /** Solo en la app: lista la galería, pidiendo antes el permiso si `ask`. */
+  const readGallery = useCallback(
+    async (ask: boolean): Promise<void> => {
+      runRef.current += 1;
+      const run = runRef.current;
+      if (ask) setState({ ...INITIAL_STATE, status: "granting" });
+      try {
+        const { access, files } = await openGallery(optsRef.current.mode, ask);
+        if (runRef.current !== run) return;
+        if (access === "denied" || access === "blocked") {
+          if (ask) {
+            const message = "Sin permiso no se pueden sacar tus fotos.";
+            setState({ ...INITIAL_STATE, access, message });
+          }
+          return;
+        }
+        libraryRef.current = files;
+        seenRef.current.clear();
+        setState({ ...INITIAL_STATE, access, status: "building", fromLibrary: true });
+        await build(true);
+      } catch {
+        if (runRef.current !== run || !ask) return;
+        setState({ ...INITIAL_STATE, message: "No se pudo abrir la galería. Prueba otra vez." });
       }
     },
     [build],
@@ -276,20 +316,21 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
   }, [readFolder]);
 
   const grantAccess = useCallback(async (): Promise<void> => {
+    if (reach === "gallery") return readGallery(true);
     const saved = savedDirRef.current;
     if (saved?.requestPermission === undefined) return changeFolder();
     setState({ ...INITIAL_STATE, status: "granting" });
     const permission = await saved.requestPermission({ mode: "read" }).catch(() => "denied");
     if (permission === "granted") return readFolder(saved);
     savedDirRef.current = null;
-    setState({ ...INITIAL_STATE, message: "Sin permiso no se puede sortear tu pool." });
-  }, [changeFolder, readFolder]);
+    setState({ ...INITIAL_STATE, message: "Sin permiso no se pueden sacar tus fotos." });
+  }, [reach, readGallery, changeFolder, readFolder]);
 
   const addFiles = useCallback(
     (files: File[]): void => {
       if (files.length === 0) return; // selector cerrado sin elegir nada
       const key = (file: File) => `${file.name}|${file.size}|${file.lastModified}`;
-      // Lo elegido a mano no se mezcla con lo de una carpeta.
+      // Lo elegido a mano no se mezcla con lo de la galería o una carpeta.
       const previous = libraryRef.current.filter((source) => source instanceof File);
       const known = new Set(previous.map(key));
       const added = files.filter((file) => {
@@ -303,12 +344,13 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
     [build],
   );
 
-  const { fromFolder } = state;
-  const reroll = useCallback(() => void build(fromFolder), [build, fromFolder]);
+  const { fromLibrary } = state;
+  const reroll = useCallback(() => void build(fromLibrary), [build, fromLibrary]);
 
   // Con el permiso ya concedido (p. ej. en la revancha) el pool sale solo.
   useEffect(() => {
-    if (canGrantFolder) {
+    if (reach === "gallery") void readGallery(false);
+    if (reach === "folder") {
       const run = runRef.current;
       loadDirectory()
         .then(async (dir) => {
@@ -322,11 +364,22 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
     return () => {
       runRef.current += 1;
     };
-  }, [canGrantFolder, readFolder]);
+  }, [reach, readGallery, readFolder]);
+
+  // De vuelta de los ajustes del móvil: si ya hay permiso, no hace falta tocar nada.
+  const { access } = state;
+  useEffect(() => {
+    if (access !== "blocked") return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void readGallery(false);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [access, readGallery]);
 
   return {
     ...state,
-    canGrantFolder,
+    reach,
     grantAccess: () => void grantAccess(),
     changeFolder: () => void changeFolder(),
     addFiles,

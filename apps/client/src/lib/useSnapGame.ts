@@ -14,8 +14,8 @@ import type {
 
 import { type GameSocket, createSocket } from "./socket";
 
-export const AVATARS = ["🦊", "🐼", "🐸", "🦄", "🐙", "🐯", "🦁", "🐵", "🐨", "👾"];
-export const DEFAULT_AVATAR = "🦊";
+/** El protocolo lo exige, pero en la mesa cada jugador es su nombre. */
+const AVATAR = "🦊";
 
 export interface CurrentRound {
   index: number;
@@ -127,10 +127,9 @@ export interface SnapGame {
   /** Se incrementa con cada error recibido, aunque el mensaje se repita. */
   errorId: number;
   guestName: string;
-  guestAvatar: string;
-  setGuest: (name: string, avatar: string) => void;
-  createRoom: (name: string, avatar: string, config: RoomConfig) => void;
-  joinRoom: (code: string, name: string, avatar: string) => void;
+  setGuestName: (name: string) => void;
+  createRoom: (name: string, config: RoomConfig) => void;
+  joinRoom: (code: string, name: string) => void;
   startGame: () => void;
   setConfig: (config: RoomConfig) => void;
   kickPlayer: (playerId: string) => void;
@@ -153,16 +152,6 @@ function loadGuestName(): string {
     // sin acceso a localStorage → default
   }
   return "";
-}
-
-function loadGuestAvatar(): string {
-  try {
-    const stored = localStorage.getItem("snap.avatar");
-    if (stored !== null && stored.length > 0) return stored;
-  } catch {
-    // sin acceso a localStorage → default
-  }
-  return DEFAULT_AVATAR;
 }
 
 /**
@@ -194,15 +183,12 @@ export function useSnapGame(): SnapGame {
   const [error, setError] = useState<string | null>(null);
   const [errorId, setErrorId] = useState(0);
   const [guestName, setGuestNameState] = useState(loadGuestName);
-  const [guestAvatar, setGuestAvatarState] = useState(loadGuestAvatar);
   const errorTimer = useRef<number | null>(null);
   const prevPhaseRef = useRef<string | null>(null);
   const myIdRef = useRef<string | null>(null);
   const guestNameRef = useRef(guestName);
-  const guestAvatarRef = useRef(guestAvatar);
   myIdRef.current = myId;
   guestNameRef.current = guestName;
-  guestAvatarRef.current = guestAvatar;
 
   const showError = useCallback((message: string) => {
     setError(message);
@@ -241,7 +227,7 @@ export function useSnapGame(): SnapGame {
         {
           code: session.code,
           name: guestNameRef.current || "Jugador",
-          avatar: guestAvatarRef.current,
+          avatar: AVATAR,
           playerId: session.playerId,
           token: session.token,
         },
@@ -319,7 +305,7 @@ export function useSnapGame(): SnapGame {
     const onGameResult = (payload: GameResultPayload) => setResult(payload);
     const onKicked = () => {
       resetRoom();
-      showError("El host te ha sacado de la sala");
+      showError("El anfitrión te ha sacado de la sala");
     };
     const onError = (payload: { message: string }) => {
       showError(payload.message);
@@ -365,27 +351,26 @@ export function useSnapGame(): SnapGame {
     };
   }, []);
 
-  const setGuest = useCallback((name: string, avatar: string) => {
+  const setGuestName = useCallback((name: string) => {
     setGuestNameState(name);
-    setGuestAvatarState(avatar);
     try {
       localStorage.setItem("snap.name", name);
-      localStorage.setItem("snap.avatar", avatar);
     } catch {
       // sin acceso a localStorage → no-op
     }
   }, []);
 
   const createRoom = useCallback(
-    (name: string, avatar: string, config: RoomConfig) => {
-      socket.emit(EV.createRoom, { name, avatar, config });
+    (name: string, config: RoomConfig) => {
+      socket.emit(EV.createRoom, { name, avatar: AVATAR, config });
     },
     [socket],
   );
 
   const joinRoom = useCallback(
-    (code: string, name: string, avatar: string) => {
-      socket.emit(EV.joinRoom, { code: code.trim().toUpperCase(), name, avatar }, (ack) => {
+    (code: string, name: string) => {
+      const payload = { code: code.trim().toUpperCase(), name, avatar: AVATAR };
+      socket.emit(EV.joinRoom, payload, (ack) => {
         if (!ack.ok) showError(ack.message);
       });
     },
@@ -479,8 +464,7 @@ export function useSnapGame(): SnapGame {
     error,
     errorId,
     guestName,
-    guestAvatar,
-    setGuest,
+    setGuestName,
     createRoom,
     joinRoom,
     startGame,

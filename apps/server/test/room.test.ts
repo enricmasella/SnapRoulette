@@ -455,7 +455,7 @@ describe("RoomManager", () => {
 
   it("solo el host expulsa, y no a sí mismo", () => {
     const { manager, host, guest, events, idleId } = withIdlePlayer();
-    expect(() => manager.kick(guest, { playerId: idleId })).toThrow(/Solo el host/);
+    expect(() => manager.kick(guest, { playerId: idleId })).toThrow(/Solo el anfitrión/);
     expect(() => manager.kick(host, { playerId: credentialsOf(host).playerId })).toThrow(RoomError);
     expect(() => manager.kick(host, { playerId: "nadie" })).toThrow(RoomError);
     expect(lastRoomState(events).players).toHaveLength(3);
@@ -492,7 +492,7 @@ describe("RoomManager", () => {
       uploadPool(manager, socket, photoItems(required));
       manager.acceptPool(socket);
     }
-    expect(() => manager.startWithoutPending(guest)).toThrow(/Solo el host/);
+    expect(() => manager.startWithoutPending(guest)).toThrow(/Solo el anfitrión/);
     vi.advanceTimersByTime(90_000);
     expect(lastRoomState(events).anyoneCanStart).toBe(true);
     manager.startWithoutPending(guest);
@@ -522,7 +522,7 @@ describe("RoomManager", () => {
 
     await manager.playAgain(host);
     const config = { mode: "mixed" as const, rounds: 6, roundDurationMs: 8_000 };
-    expect(() => manager.setConfig(guest, config)).toThrow(/Solo el host/);
+    expect(() => manager.setConfig(guest, config)).toThrow(/Solo el anfitrión/);
     manager.setConfig(host, config);
     manager.startPools(host);
     const state = lastRoomState(events);

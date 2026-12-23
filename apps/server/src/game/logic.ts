@@ -48,7 +48,6 @@ export function buildRounds(pools: ReadonlyMap<string, MediaItem[]>, rounds: num
   return shuffle(all).slice(0, rounds);
 }
 
-export const OWNER_BONUS = 50;
 export const BASE_CORRECT = 100;
 export const SPEED_MAX_BONUS = 100;
 

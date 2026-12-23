@@ -1,99 +1,56 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
-
-type ButtonVariant = "primary" | "ghost" | "danger";
-
-const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary: "bg-lime text-night hover:bg-lime-strong",
-  ghost: "border border-line bg-surface-2 text-ink hover:border-muted",
-  danger: "border border-line bg-surface-2 text-danger hover:border-danger",
-};
+import type { ButtonHTMLAttributes, ReactNode } from "react";
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: ButtonVariant;
+  /** `ink` manda en la mesa, `sun` en el sobre y `plain` es la opción secundaria. */
+  look?: "ink" | "sun" | "plain";
 }
 
-export function Button({ variant = "primary", className = "", ...props }: ButtonProps) {
+export function Button({ look = "ink", className = "", ...props }: ButtonProps) {
+  return <button type="button" className={`button button-${look} ${className}`} {...props} />;
+}
+
+export function Logo() {
   return (
-    <button
-      type="button"
-      className={`h-12 rounded-full px-6 font-display text-base font-semibold transition-colors disabled:pointer-events-none disabled:opacity-40 ${BUTTON_VARIANTS[variant]} ${className}`}
-      {...props}
-    />
+    <h1 className="logo">
+      snap
+      <br />
+      roulette
+    </h1>
   );
 }
 
-export function Card({ className = "", children }: { className?: string; children: ReactNode }) {
-  return <div className={`rounded-2xl border border-line bg-surface ${className}`}>{children}</div>;
+/** El sobre de la tienda de revelado: ahí se rellena todo lo que se escribe o se elige. */
+export function Envelope({
+  className = "",
+  children,
+}: { className?: string; children: ReactNode }) {
+  return <div className={`envelope ${className}`}>{children}</div>;
 }
 
-const AVATAR_SIZES = {
-  sm: "h-9 w-9 text-lg",
-  md: "h-12 w-12 text-2xl",
-  lg: "h-16 w-16 text-3xl",
-} as const;
-
-export function Avatar({
-  emoji,
-  size = "md",
-}: {
-  emoji: string;
-  size?: keyof typeof AVATAR_SIZES;
-}) {
+export function CloseIcon() {
   return (
-    <span
-      aria-hidden="true"
-      className={`inline-flex shrink-0 items-center justify-center rounded-full bg-surface-2 ${AVATAR_SIZES[size]}`}
-    >
-      {emoji}
-    </span>
+    <svg className="close-icon" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3 3l10 10M13 3L3 13" />
+    </svg>
   );
 }
 
-export function Spinner({ className = "" }: { className?: string }) {
+export function Loading({ children }: { children: ReactNode }) {
   return (
-    <span
-      role="status"
-      aria-label="Cargando"
-      className={`inline-block h-5 w-5 animate-spin rounded-full border-2 border-lime border-t-transparent ${className}`}
-    />
-  );
-}
-
-export function Logo({ className = "" }: { className?: string }) {
-  return (
-    <h1 className={`font-display font-bold tracking-tight text-lime ${className}`}>SnapRoulette</h1>
+    <output className="loading">
+      <span className="loading-print" aria-hidden="true" />
+      {children}
+    </output>
   );
 }
 
 export function ErrorToast({ message, onClose }: { message: string; onClose: () => void }) {
   return (
-    <div className="fixed inset-x-0 top-4 z-50 flex justify-center px-4">
-      <div
-        role="alert"
-        className="flex items-center gap-3 rounded-full border border-danger/40 bg-night/95 px-5 py-3 shadow-xl backdrop-blur"
-      >
-        <span aria-hidden="true" className="text-danger">
-          ⚠️
-        </span>
-        <p className="text-sm font-medium">{message}</p>
-        <button
-          type="button"
-          aria-label="Cerrar error"
-          onClick={onClose}
-          className="text-muted transition-colors hover:text-ink"
-        >
-          ✕
-        </button>
-      </div>
+    <div className="toast" role="alert">
+      <p>{message}</p>
+      <button type="button" className="icon-button" aria-label="Cerrar aviso" onClick={onClose}>
+        <CloseIcon />
+      </button>
     </div>
-  );
-}
-
-export function TextInput({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
-  return (
-    <input
-      className={`h-12 w-full rounded-xl border border-line bg-surface-2 px-4 text-base text-ink placeholder:text-muted focus:border-lime ${className}`}
-      {...props}
-    />
   );
 }

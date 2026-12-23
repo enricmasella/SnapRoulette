@@ -2,24 +2,32 @@ import { useEffect, useState } from "react";
 
 import type { RoomConfig } from "@snaproulette/shared";
 
-import { KickButton } from "../components/KickButton";
-import { MODE_LABEL, ModePicker, RangeField } from "../components/RoomConfigFields";
-import { Avatar, Button, Logo } from "../components/ui";
+import { PlayerLabel } from "../components/PlayerLabel";
+import { ModePicker, RangeField, describeConfig } from "../components/RoomConfigFields";
+import { Button, Envelope } from "../components/ui";
 import type { SnapGame } from "../lib/useSnapGame";
+
+const MAX_PLAYERS = 10;
 
 export function LobbyScreen({ game }: { game: SnapGame }) {
   const { room, myId } = game;
   const [copied, setCopied] = useState(false);
   /**
-   * Los ajustes del host mandan en su pantalla: si esperara el eco del servidor,
-   * los deslizadores darían saltos hacia atrás al arrastrarlos.
+   * Los ajustes del anfitrión mandan en su pantalla: si esperara el eco del
+   * servidor, los deslizadores darían saltos hacia atrás al arrastrarlos.
    */
   const [draft, setDraft] = useState<RoomConfig | null>(null);
   const { connected } = game;
   const isHost = room !== null && room.hostId === myId;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: al reconectar o cambiar de host vale lo del servidor
+  // biome-ignore lint/correctness/useExhaustiveDependencies: al reconectar o cambiar de anfitrión vale lo del servidor
   useEffect(() => setDraft(null), [connected, isHost]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1_800);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
 
   if (room === null || myId === null) return null;
 
@@ -31,107 +39,58 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
     game.setConfig(next);
   };
   const canStart = room.players.filter((p) => p.connected).length >= 2;
+  const host = room.players.find((p) => p.isHost);
+  const url = `${window.location.origin}/?room=${room.code}`;
 
-  const shareRoom = async () => {
-    const url = `${window.location.origin}/?room=${room.code}`;
-    if (typeof navigator.share === "function") {
-      try {
-        await navigator.share({
-          title: "SnapRoulette",
-          text: `¡Únete a mi partida de SnapRoulette! Código: ${room.code}`,
-          url,
-        });
-        return;
-      } catch {
-        // usuario canceló o share no disponible -> fallback a clipboard
-      }
-    }
-    await copyCode();
-  };
-
-  const copyCode = async () => {
-    const url = `${window.location.origin}/?room=${room.code}`;
+  const copyLink = async () => {
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1_500);
     } catch {
-      try {
-        await navigator.clipboard.writeText(room.code);
-        setCopied(true);
-        window.setTimeout(() => setCopied(false), 1_500);
-      } catch {
-        // clipboard no disponible → no-op
-      }
+      // Sin permiso de portapapeles queda el código, que está a la vista.
+    }
+  };
+
+  const invite = async () => {
+    if (typeof navigator.share !== "function") return copyLink();
+    try {
+      await navigator.share({
+        title: "SnapRoulette",
+        text: `Entra en mi sala de SnapRoulette, código ${room.code}`,
+        url,
+      });
+    } catch (error) {
+      // Cerrar el menú de compartir no es un fallo.
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      await copyLink();
     }
   };
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-5 px-5 py-8">
-      <header>
-        <Logo className="text-xl" />
-      </header>
-
-      <section className="text-center">
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted">Código de sala</p>
-        <div className="mt-1 flex items-center justify-center gap-3">
-          <p className="font-display text-5xl font-bold tracking-[0.25em] text-lime">{room.code}</p>
-          <button
-            type="button"
-            onClick={copyCode}
-            aria-label="Copiar código o enlace"
-            title="Copiar enlace"
-            className="text-muted transition-colors hover:text-ink"
-          >
-            {copied ? "✓" : "📋"}
-          </button>
-        </div>
-        <div className="mt-2 flex items-center justify-center">
-          <Button
-            variant="ghost"
-            onClick={shareRoom}
-            className="!h-9 !px-4 text-xs font-medium text-lime"
-          >
-            {copied ? "✓ Enlace copiado" : "🔗 Compartir enlace"}
-          </Button>
-        </div>
-        <p className="mt-2 text-sm text-muted">
-          {MODE_LABEL[room.config.mode]} · {room.config.rounds} rondas ·{" "}
-          {Math.round(room.config.roundDurationMs / 1000)}s por ronda
-        </p>
+    <main className="screen lobby">
+      <section className="room-code">
+        <p>Entrad con este código</p>
+        <h1 aria-label={`Código de sala ${room.code.split("").join(" ")}`}>{room.code}</h1>
+        <Button onClick={invite}>{copied ? "Enlace copiado" : "Invitar"}</Button>
       </section>
 
-      <section aria-label="Jugadores">
-        <h2 className="mb-2 font-display text-lg font-semibold">
-          Jugadores ({room.players.length}/10)
+      <section className="players">
+        <h2>
+          {room.players.length} de {MAX_PLAYERS} en la mesa
         </h2>
-        <ul className="grid grid-cols-2 gap-2">
+        <ul>
           {room.players.map((p) => (
-            <li
+            <PlayerLabel
               key={p.id}
-              className="relative flex items-center gap-2 rounded-xl border border-line bg-surface p-2"
-            >
-              <span className={p.connected ? "" : "opacity-40"}>
-                <Avatar emoji={p.avatar} size="sm" />
-              </span>
-              <span className={`min-w-0 ${p.connected ? "" : "opacity-40"}`}>
-                <span className="block truncate text-sm font-semibold">
-                  {p.name}
-                  {p.id === myId ? " (tú)" : ""}
-                </span>
-                <span className="block text-xs text-muted">
-                  {p.isHost ? "👑 Host" : p.connected ? "Listo" : "Desconectado"}
-                </span>
-              </span>
-              {isHost && p.id !== myId && (
-                <KickButton name={p.name} onKick={() => game.kickPlayer(p.id)} />
-              )}
-            </li>
+              player={p}
+              isMe={p.id === myId}
+              onKick={isHost && p.id !== myId ? () => game.kickPlayer(p.id) : undefined}
+            />
           ))}
         </ul>
       </section>
 
-      <section className="mt-auto flex flex-col gap-3">
+      <Envelope>
         {isHost ? (
           <>
             <ModePicker value={config.mode} onChange={(mode) => update({ mode })} />
@@ -145,24 +104,27 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
             />
             <RangeField
               id="round-duration"
-              label="Duración por ronda"
+              label="Cada una"
               min={3}
               max={15}
-              unit="s"
+              unit=" s"
               value={Math.round(config.roundDurationMs / 1000)}
               onChange={(seconds) => update({ roundDurationMs: seconds * 1000 })}
             />
-            <Button onClick={game.startGame} disabled={!canStart}>
-              {canStart ? "Empezar partida" : "Esperando jugadores…"}
+            <Button look="sun" onClick={game.startGame} disabled={!canStart || !connected}>
+              {canStart ? "Empezar" : "Falta alguien más"}
             </Button>
           </>
         ) : (
-          <p className="text-center text-sm text-muted">Esperando a que el host empiece…</p>
+          <>
+            <p className="envelope-lead">{describeConfig(room.config)}</p>
+            <p>Empieza cuando {host?.name ?? "el anfitrión"} quiera.</p>
+          </>
         )}
-        <Button variant="ghost" onClick={game.leaveRoom}>
-          Salir
+        <Button look="plain" onClick={game.leaveRoom}>
+          Salir de la sala
         </Button>
-      </section>
+      </Envelope>
     </main>
   );
 }

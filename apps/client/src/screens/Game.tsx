@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { PointerEvent, SyntheticEvent } from "react";
 
-import { ROUND_DURATION_MS, computeVideoPlaybackRate } from "@snaproulette/shared";
+import { OWNER_BONUS, computeVideoPlaybackRate } from "@snaproulette/shared";
+import type { Player, RoundRevealPayload } from "@snaproulette/shared";
 
-import { Avatar, Spinner } from "../components/ui";
+import { Print } from "../components/Print";
+import { type Body, HELD, type Pose, REST } from "../lib/spring";
 import { useNow } from "../lib/useNow";
+import { useSize } from "../lib/useSize";
 import type { CurrentRound, SnapGame } from "../lib/useSnapGame";
 
 interface GameScreenProps {
@@ -11,173 +15,325 @@ interface GameScreenProps {
   round: CurrentRound;
 }
 
-export function GameScreen({ game, round }: GameScreenProps) {
-  const now = useNow(250);
-  const [guessedId, setGuessedId] = useState<string | null>(null);
-  const [prevItemId, setPrevItemId] = useState(round.item.id);
-  const [mediaError, setMediaError] = useState(false);
+interface Spot {
+  x: number;
+  y: number;
+  /** Ancho disponible para el nombre. */
+  room: number;
+}
 
-  if (prevItemId !== round.item.id) {
-    setPrevItemId(round.item.id);
-    setMediaError(false);
-  }
+const ROW_HEIGHT = 50;
+const PER_ROW = 3;
+const THROW_SPRING = { stiffness: 90, damping: 15 };
+const RESTING_TILT = -2.5;
+
+/** Reparte los nombres por los bordes de arriba y de abajo: vale de 2 a 10. */
+function seats(count: number, width: number, height: number): { spots: Spot[]; rows: number[] } {
+  const spots: Spot[] = [];
+  const top = Math.ceil(count / 2);
+  const rows = [top, count - top].map((side, edge) => {
+    const lines = Math.ceil(side / PER_ROW);
+    const perLine = Math.ceil(side / Math.max(1, lines));
+    for (let i = 0; i < side; i += 1) {
+      const line = Math.floor(i / perLine);
+      const inLine = Math.min(perLine, side - line * perLine);
+      const fromTop = ROW_HEIGHT * (line + 0.5) + 14;
+      spots.push({
+        x: (width * ((i % perLine) + 0.5)) / inLine,
+        y: edge === 0 ? fromTop : height - ROW_HEIGHT * (lines - 1 - line + 0.5) - 14,
+        room: width / inLine - 6,
+      });
+    }
+    return lines * ROW_HEIGHT + 14;
+  });
+  return { spots, rows };
+}
+
+/** Nombre hacia el que va la foto, o `null` si apenas se ha movido. */
+function aimedAt(spots: Spot[], center: { x: number; y: number }, dx: number, dy: number) {
+  if (Math.hypot(dx, dy) < 46) return null;
+  const angle = Math.atan2(dy, dx);
+  let best: number | null = null;
+  let closest = Number.POSITIVE_INFINITY;
+  spots.forEach((spot, i) => {
+    const off = angle - Math.atan2(spot.y - center.y, spot.x - center.x);
+    const distance = Math.abs(Math.atan2(Math.sin(off), Math.cos(off)));
+    if (distance < closest) {
+      closest = distance;
+      best = i;
+    }
+  });
+  return best;
+}
+
+export function GameScreen({ game, round }: GameScreenProps) {
+  const now = useNow(200);
+  const [table, tableRef] = useSize();
+  const [verdict, verdictRef] = useSize();
+  const [guessedId, setGuessedId] = useState<string | null>(null);
+  const [aim, setAim] = useState<number | null>(null);
+  const [held, setHeld] = useState(false);
+  const [broken, setBroken] = useState(false);
+  /** Ancho entre alto; hasta que carga, el de una foto vertical de móvil. */
+  const [ratio, setRatio] = useState(0.8);
+  const body = useRef<Body | null>(null);
+  const drag = useRef<{
+    offsetX: number;
+    offsetY: number;
+    x: number;
+    y: number;
+    at: number;
+    vx: number;
+    vy: number;
+  } | null>(null);
 
   const { room, myId, reveal } = game;
+  const revealed = reveal !== null;
+
+  // El tiempo se acaba con la foto en la mano: se suelta sola.
+  useEffect(() => {
+    if (!revealed) return;
+    drag.current = null;
+    setHeld(false);
+    setAim(null);
+  }, [revealed]);
+
   if (room === null || myId === null) return null;
 
+  const { players } = room;
+  const { width, height } = table;
+  const { spots, rows } = seats(players.length, width, height);
   const remaining = Math.max(0, Math.ceil((round.targetTs - now) / 1000));
   const timeUp = now >= round.targetTs;
-  const guessable = room.players;
+  const open = !timeUp && !revealed && guessedId === null;
+
+  // La foto ocupa el hueco entre los nombres sin deformarse, con sitio para la pista.
+  const [topRows = 0, bottomRows = 0] = rows;
+  const free = Math.max(120, height - topRows - bottomRows - 64);
+  const maxWidth = Math.min(width * 0.68, 460);
+  const photoWidth = Math.min(maxWidth, free * ratio);
+  const photoHeight = photoWidth / ratio;
+  const center = { x: width / 2, y: topRows + 10 + free / 2 };
+
+  const guessedIndex = players.findIndex((p) => p.id === guessedId);
+  const guessedSpot = spots[guessedIndex];
+  let pose: Pose = { ...center, r: RESTING_TILT };
+  let spring = REST;
+  if (revealed) {
+    const area = Math.max(110, height - verdict.height - 16);
+    const scale = Math.min(1, (area - 30) / photoHeight);
+    pose = { x: width / 2, y: area / 2 + 6, r: 2, scale };
+  } else if (guessedSpot !== undefined) {
+    // Se queda junto al nombre, sin taparlo.
+    const inward = guessedSpot.y < height / 2 ? 1 : -1;
+    const scale = Math.min(0.4, 96 / photoHeight);
+    pose = {
+      x: guessedSpot.x + (guessedSpot.x < width / 2 ? 14 : -14),
+      y: guessedSpot.y + inward * (30 + (photoHeight * scale) / 2),
+      r: guessedIndex % 2 === 0 ? 14 : -11,
+      scale,
+    };
+    spring = THROW_SPRING;
+  }
+
+  const vote = (index: number) => {
+    const player = players[index];
+    if (!open || player === undefined) return;
+    navigator.vibrate?.(14);
+    setGuessedId(player.id);
+    setAim(null);
+    setHeld(false);
+    game.guess(round.index, player.id);
+  };
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    const print = body.current;
+    if (!open || print === null) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = {
+      offsetX: event.clientX - print.now.x,
+      offsetY: event.clientY - print.now.y,
+      x: event.clientX,
+      y: event.clientY,
+      at: event.timeStamp,
+      vx: 0,
+      vy: 0,
+    };
+    setHeld(true);
+    print.moveTo({ x: print.now.x, y: print.now.y, r: print.now.r, lift: 1 }, HELD);
+  };
+
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const hand = drag.current;
+    if (hand === null) return;
+    const seconds = Math.max(8, event.timeStamp - hand.at) / 1000;
+    hand.vx += ((event.clientX - hand.x) / seconds - hand.vx) * 0.4;
+    hand.vy += ((event.clientY - hand.y) / seconds - hand.vy) * 0.4;
+    hand.x = event.clientX;
+    hand.y = event.clientY;
+    hand.at = event.timeStamp;
+    const x = hand.x - hand.offsetX;
+    const y = hand.y - hand.offsetY;
+    // Cuelga del dedo: el papel se inclina hacia donde se arrastra.
+    const swing = hand.vx * 0.018 * (hand.offsetY > 0 ? -1 : 1);
+    body.current?.moveTo({ x, y, r: Math.max(-24, Math.min(24, swing)), lift: 1 }, HELD);
+    setAim(aimedAt(spots, center, x - center.x + hand.vx * 0.12, y - center.y + hand.vy * 0.12));
+  };
+
+  const release = (event: PointerEvent<HTMLDivElement>) => {
+    const hand = drag.current;
+    if (hand === null) return;
+    drag.current = null;
+    const x = hand.x - hand.offsetX - center.x;
+    const y = hand.y - hand.offsetY - center.y;
+    // Si el dedo se paró antes de soltar, ya no hay impulso.
+    const moving = event.type === "pointerup" && event.timeStamp - hand.at < 90;
+    const [vx, vy] = moving ? [hand.vx, hand.vy] : [0, 0];
+    const target = aimedAt(spots, center, x + vx * 0.12, y + vy * 0.12);
+    const meant = Math.hypot(x, y) > 70 || Math.hypot(vx, vy) > 420;
+    if (event.type === "pointerup" && target !== null && meant && open) vote(target);
+    else {
+      setHeld(false);
+      setAim(null);
+      body.current?.moveTo(pose, REST);
+    }
+  };
+
+  const onMedia = (naturalWidth: number, naturalHeight: number) => {
+    if (naturalWidth > 0 && naturalHeight > 0) setRatio(naturalWidth / naturalHeight);
+  };
+  const onVideoReady = (event: SyntheticEvent<HTMLVideoElement>) => {
+    const video = event.currentTarget;
+    video.playbackRate = computeVideoPlaybackRate(video.duration, room.config.roundDurationMs);
+    onMedia(video.videoWidth, video.videoHeight);
+  };
+
+  const guessed = players[guessedIndex];
+  let hint = `Foto ${round.index + 1} de ${round.total}`;
+  if (guessed !== undefined) {
+    hint = guessed.id === myId ? "Dices que es tuya" : `Dices que es de ${guessed.name}`;
+  } else if (timeUp) hint = "Se acabó el tiempo";
+  else if (round.isOwner) hint = "Es tuya: vota por ti, o despista";
+  else if (round.index === 0) hint = "Lánzala a su dueño o toca un nombre";
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex items-center justify-between px-4 pt-4">
-        <p className="font-display text-sm font-semibold text-muted">
-          Ronda {round.index + 1}/{round.total}
-        </p>
-        <p
-          aria-live="polite"
-          className={`font-display text-lg font-bold ${remaining <= 3 ? "text-danger" : "text-lime"}`}
-        >
-          {timeUp ? "0s" : `${remaining}s`}
-        </p>
-      </header>
-      <div className="mt-2 px-4">
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
-          <div
-            key={round.targetTs}
-            className="countdown-bar h-full rounded-full bg-lime"
-            style={{ animationDuration: `${Math.max(0, round.targetTs - now) / 1000}s` }}
-          />
-        </div>
-      </div>
+    <main ref={tableRef} className={`table ${revealed ? "table-revealed" : ""}`}>
+      <p className="countdown" role="timer">
+        <span className="sr-only">Quedan </span>
+        {remaining}
+      </p>
 
-      <div className="flex min-h-0 flex-1 items-center justify-center px-4 py-3">
-        {mediaError ? (
-          <div className="flex max-h-[50dvh] w-full items-center justify-center rounded-2xl bg-surface-2 text-muted">
-            <p className="text-center">No se pudo cargar el medio</p>
-          </div>
-        ) : round.item.kind === "video" ? (
-          <video
-            key={round.item.id}
-            src={round.item.url}
-            muted
-            loop
-            autoPlay
-            playsInline
-            onLoadedMetadata={(event) => {
-              const video = event.currentTarget;
-              video.playbackRate = computeVideoPlaybackRate(
-                video.duration,
-                game.room !== null ? game.room.config.roundDurationMs : ROUND_DURATION_MS,
-              );
-            }}
-            onError={() => setMediaError(true)}
-            className="max-h-[50dvh] w-full rounded-2xl object-contain"
-          />
-        ) : (
-          <img
-            src={round.item.url}
-            alt="Medio a adivinar"
-            onError={() => setMediaError(true)}
-            className="max-h-[50dvh] w-full rounded-2xl object-contain"
-          />
-        )}
-      </div>
-
-      {round.isOwner && (
-        <section className="px-4 pb-2 text-center">
-          <p className="font-display text-base font-semibold text-lime">👀 Es TU medio</p>
-          <p className="mt-0.5 text-xs text-muted">
-            Vota por ti para puntuar, ¡o por otro para despistar!
+      {width > 0 && (
+        <>
+          {players.map((p, i) => {
+            const spot = spots[i];
+            const chosen = p.id === guessedId;
+            const label = p.id === myId ? "Mía" : p.name;
+            // Un nombre cortado no se puede votar con seguridad: mejor en dos líneas.
+            const long = label.length * 12.5 + 20 > (spot?.room ?? 0);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className={`seat ${long ? "seat-long" : ""} ${aim === i ? "seat-aimed" : ""} ${chosen ? "seat-chosen" : ""}`}
+                style={{ left: spot?.x, top: spot?.y, maxWidth: spot?.room }}
+                disabled={!open}
+                aria-pressed={chosen}
+                onClick={() => vote(i)}
+              >
+                {label}
+              </button>
+            );
+          })}
+          <p className="hint" style={{ top: center.y + photoHeight / 2 + 20 }} aria-live="polite">
+            {hint}
           </p>
-        </section>
+          <Print
+            width={photoWidth}
+            height={photoHeight}
+            pose={pose}
+            from={{ x: width / 2, y: -photoHeight, r: -30 }}
+            spring={spring}
+            bodyRef={body}
+            className={`print-live ${held ? "print-held" : ""}`}
+          >
+            {/* El lienzo que se agarra; los nombres hacen lo mismo con teclado. */}
+            <div
+              className="print-grip"
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={release}
+              onPointerCancel={release}
+            />
+            {broken ? (
+              <p className="print-broken">Esta no se ha podido abrir</p>
+            ) : round.item.kind === "video" ? (
+              <video
+                src={round.item.url}
+                muted
+                loop
+                autoPlay
+                playsInline
+                onLoadedMetadata={onVideoReady}
+                onError={() => setBroken(true)}
+              />
+            ) : (
+              <img
+                src={round.item.url}
+                alt="¿De quién es?"
+                draggable={false}
+                onLoad={(event) =>
+                  onMedia(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)
+                }
+                onError={() => setBroken(true)}
+              />
+            )}
+          </Print>
+        </>
       )}
-
-      {reveal === null ? (
-        <section className="px-4 pb-8 pt-1">
-          <p className="mb-2 text-center text-sm font-medium text-muted">¿De quién es?</p>
-          <div className="grid grid-cols-2 gap-2">
-            {guessable.map((p) => {
-              const disabled = timeUp || reveal !== null || guessedId !== null;
-              const isMe = p.id === myId;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => {
-                    setGuessedId(p.id);
-                    game.guess(round.index, p.id);
-                  }}
-                  className={`flex h-14 items-center gap-2 rounded-2xl border px-3 transition-colors ${
-                    guessedId === p.id
-                      ? "border-lime bg-lime/15 text-lime"
-                      : "border-line bg-surface hover:border-muted disabled:pointer-events-none disabled:opacity-40"
-                  }`}
-                >
-                  <Avatar emoji={p.avatar} size="sm" />
-                  <span className="truncate text-sm font-semibold text-ink">
-                    {p.name} {isMe && "(tú)"}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {guessedId !== null && (
-            <p className="mt-3 text-center text-sm text-lime">Voto enviado ✓</p>
-          )}
-          {timeUp && guessedId === null && (
-            <p className="mt-3 text-center text-sm text-danger">¡Tiempo agotado!</p>
-          )}
-        </section>
-      ) : null}
 
       {reveal !== null && (
-        <div className="fixed inset-0 z-40 overflow-y-auto bg-night/95 backdrop-blur-sm">
-          <div className="mx-auto flex min-h-full w-full max-w-md flex-col justify-end px-5 pb-8 pt-12">
-            <div className="text-center">
-              <Avatar emoji={reveal.ownerAvatar} size="lg" />
-              <h2 className="mt-3 font-display text-2xl font-bold">
-                ¡Era <span className="text-lime">{reveal.ownerName}</span>!
-              </h2>
-            </div>
-            {round.isOwner && (
-              <p className="mt-2 text-center text-sm text-lime">+50 por ser el dueño ✓</p>
-            )}
-            <ul className="mt-5 space-y-2">
-              {reveal.guesses.length === 0 ? (
-                <li className="rounded-xl border border-line bg-surface px-3 py-2 text-center text-sm text-muted">
-                  Nadie votó a tiempo 👻
-                </li>
-              ) : (
-                reveal.guesses.map((g) => (
-                  <li
-                    key={g.playerId}
-                    className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
-                      g.correct ? "border-lime bg-lime/10" : "border-line bg-surface"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Avatar emoji={g.avatar} size="sm" />
-                      <span className="truncate text-sm font-medium text-ink">{g.playerName}</span>
-                      <span aria-hidden="true" className={g.correct ? "text-lime" : "text-danger"}>
-                        {g.correct ? "✓" : "✗"}
-                      </span>
-                    </span>
-                    <span className="font-display text-sm font-semibold text-muted">
-                      +{g.points}
-                    </span>
-                  </li>
-                ))
-              )}
-            </ul>
-            <div className="mt-6 flex items-center justify-center gap-2 pb-2 text-sm text-muted">
-              <Spinner /> {round.index + 1 < round.total ? "Siguiente ronda…" : "Resultados…"}
-            </div>
-          </div>
-        </div>
+        <section ref={verdictRef} className="verdict" aria-live="polite">
+          <h2>{reveal.ownerId === myId ? "Era tuya" : `Era de ${reveal.ownerName}`}</h2>
+          <Verdicts reveal={reveal} players={players} myId={myId} />
+        </section>
       )}
-    </div>
+    </main>
+  );
+}
+
+function Verdicts({
+  reveal,
+  players,
+  myId,
+}: {
+  reveal: RoundRevealPayload;
+  players: Player[];
+  myId: string;
+}) {
+  const nameOf = (id: string) => {
+    if (id === myId) return "tú";
+    return players.find((p) => p.id === id)?.name ?? "alguien que ya no está";
+  };
+  return (
+    <ul className={players.length > 6 ? "verdicts-tight" : ""}>
+      {players.map((p) => {
+        const guess = reveal.guesses.find((g) => g.playerId === p.id);
+        const isOwner = p.id === reveal.ownerId;
+        const points = (guess?.points ?? 0) + (isOwner && p.connected ? OWNER_BONUS : 0);
+        let said = "no votó";
+        if (isOwner) said = guess === undefined || guess.correct ? "su foto" : "quiso despistar";
+        else if (guess?.correct) said = "lo sabía";
+        else if (guess?.guessedPlayerId === p.id) said = "dijo que suya";
+        else if (guess !== undefined) said = `dijo ${nameOf(guess.guessedPlayerId)}`;
+        return (
+          <li key={p.id} className={points > 0 ? "" : "verdict-miss"}>
+            <b>{p.id === myId ? "Tú" : p.name}</b>
+            <span>{said}</span>
+            <i>{points > 0 ? `+${points}` : ""}</i>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

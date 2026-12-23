@@ -1,11 +1,16 @@
-import type { GameMode } from "@snaproulette/shared";
+import type { GameMode, RoomConfig } from "@snaproulette/shared";
 
-export const MODE_LABEL: Record<GameMode, string> = {
-  photos: "📷 Fotos",
-  videos: "🎬 Vídeos",
-  mixed: "🎲 Mixto",
-};
-const MODES: GameMode[] = ["photos", "videos", "mixed"];
+const MODES: { mode: GameMode; label: string }[] = [
+  { mode: "photos", label: "Fotos" },
+  { mode: "videos", label: "Vídeos" },
+  { mode: "mixed", label: "Las dos cosas" },
+];
+
+/** «Fotos y vídeos, 10 rondas de 5 segundos» */
+export function describeConfig({ mode, rounds, roundDurationMs }: RoomConfig): string {
+  const what = mode === "photos" ? "Fotos" : mode === "videos" ? "Vídeos" : "Fotos y vídeos";
+  return `${what}, ${rounds} rondas de ${Math.round(roundDurationMs / 1000)} segundos`;
+}
 
 export function ModePicker({
   value,
@@ -15,26 +20,20 @@ export function ModePicker({
   onChange: (mode: GameMode) => void;
 }) {
   return (
-    <div>
-      <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Modo</p>
-      <fieldset className="grid grid-cols-3 gap-2" aria-label="Modo de juego">
-        {MODES.map((mode) => (
-          <button
-            key={mode}
-            type="button"
-            onClick={() => onChange(mode)}
-            aria-pressed={value === mode}
-            className={`h-12 rounded-xl border text-sm font-semibold transition-colors ${
-              value === mode
-                ? "border-lime bg-lime/10 text-lime"
-                : "border-line bg-surface-2 text-ink hover:border-muted"
-            }`}
-          >
-            {MODE_LABEL[mode]}
-          </button>
-        ))}
-      </fieldset>
-    </div>
+    <fieldset className="modes">
+      <legend className="sr-only">Qué entra en juego</legend>
+      {MODES.map(({ mode, label }) => (
+        <label key={mode}>
+          <input
+            type="radio"
+            name="mode"
+            checked={value === mode}
+            onChange={() => onChange(mode)}
+          />
+          {label}
+        </label>
+      ))}
+    </fieldset>
   );
 }
 
@@ -50,16 +49,8 @@ interface RangeFieldProps {
 
 export function RangeField({ id, label, min, max, value, unit = "", onChange }: RangeFieldProps) {
   return (
-    <div>
-      <div className="mb-2 flex items-center justify-between">
-        <label htmlFor={id} className="text-xs font-semibold uppercase tracking-wide text-muted">
-          {label}
-        </label>
-        <span className="font-display text-sm font-semibold text-lime">
-          {value}
-          {unit}
-        </span>
-      </div>
+    <div className="range">
+      <label htmlFor={id}>{label}</label>
       <input
         id={id}
         type="range"
@@ -67,8 +58,11 @@ export function RangeField({ id, label, min, max, value, unit = "", onChange }: 
         max={max}
         value={value}
         onChange={(event) => onChange(Number(event.target.value))}
-        className="w-full accent-lime"
       />
+      <output htmlFor={id}>
+        {value}
+        {unit}
+      </output>
     </div>
   );
 }
