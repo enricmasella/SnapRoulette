@@ -1,31 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RefObject } from "react";
 
-import { isPhotoFile, isTooBig, isVideoFile } from "./media";
+import { MAX_MEDIA_STORE_BYTES } from "@snaproulette/shared";
+import type { GameMode, UploadedItem } from "@snaproulette/shared";
+
+import { loadDirectory, saveDirectory } from "./directoryStore";
+import { fileToUploadedItem, isPhotoFile, isTooBig, isVideoFile, mediaKindFromName } from "./media";
 
 /**
- * File System Access API: `window.showDirectoryPicker`, `queryPermission` y los
- * iteradores asíncronos de `FileSystemDirectoryHandle` todavía no forman parte de
- * lib.dom, así que declaramos únicamente la superficie que usamos aquí. Es
- * declaración de tipos, no una aserción: el narrowing se hace con `instanceof`.
+ * File System Access API: `showDirectoryPicker`, los permisos y los iteradores de
+ * `FileSystemDirectoryHandle` todavía no forman parte de lib.dom, así que se
+ * declara únicamente la superficie que se usa aquí.
  */
 declare global {
   interface FileSystemHandlePermissionDescriptor {
-    mode?: "read" | "write";
+    mode?: "read" | "readwrite";
   }
 
   interface FileSystemHandle {
     queryPermission?(descriptor?: FileSystemHandlePermissionDescriptor): Promise<PermissionState>;
+    requestPermission?(descriptor?: FileSystemHandlePermissionDescriptor): Promise<PermissionState>;
   }
 
   interface FileSystemDirectoryHandle {
-    entries(): AsyncIterableIterator<FileSystemHandle>;
     values(): AsyncIterableIterator<FileSystemHandle>;
   }
 
   interface DirectoryPickerOptions {
     id?: string;
-    mode?: "read" | "write";
+    mode?: "read" | "readwrite";
+    startIn?: "pictures";
   }
 
   interface Window {
@@ -33,423 +36,300 @@ declare global {
   }
 }
 
-/** `partial`: hay archivos elegidos, pero faltan para completar el pool. */
-export type PhotoPoolStatus = "idle" | "granting" | "reading" | "partial" | "ready" | "error";
-export type PhotoPoolMode = "photos" | "videos" | "mixed";
+/** Un archivo ya abierto o, si viene de una carpeta, la forma de abrirlo. */
+type Source = File | FileSystemFileHandle;
+
+/**
+ * - `granting`: el navegador está pidiendo permiso.
+ * - `building`: buscando y preparando las fotos.
+ * - `partial`: no hay suficientes para completar el pool.
+ */
+export type PhotoPoolStatus = "idle" | "granting" | "building" | "partial" | "ready";
 
 export interface PhotoPoolOptions {
-  /** Número de archivos que forman el pool (poolSizeFor). */
+  /** Archivos que forman el pool. */
   size: number;
-  /** Valor del atributo `accept` para el selector de respaldo. */
-  accept: string;
-  /** Tipo de medio admitido por la sala. */
-  mode: PhotoPoolMode;
+  mode: GameMode;
+  /** Jugadores de la sala: se reparten la memoria del servidor. */
+  players: number;
 }
 
 export interface PhotoPoolController {
   status: PhotoPoolStatus;
-  error: string | null;
-  /** Aviso no bloqueante: archivos descartados por tamaño o formato. */
-  notice: string | null;
-  selected: File[];
-  allFiles: File[];
-  openFilesPicker: () => void;
-  openFolderPicker: () => void;
-  rerollAll: () => void;
-  rerollOne: (index: number) => void;
-  ingest: (files: File[]) => void;
-  /** Quita un archivo que no se puede usar y lo sustituye si hay repuesto. */
-  discard: (file: File, reason: string) => void;
-  reset: () => void;
-  fallbackRef: RefObject<HTMLInputElement | null>;
+  /** El navegador puede dar acceso a una carpeta entera (Android y ordenador). */
+  canGrantFolder: boolean;
+  /** Las fotos salen de una carpeta con permiso, no de una selección a mano. */
+  fromFolder: boolean;
+  items: UploadedItem[];
+  /** Hay más archivos que los que caben: tiene sentido volver a sortear. */
+  canReroll: boolean;
+  message: string | null;
+  /** Pide permiso para la carpeta de fotos; con uno guardado no la vuelve a pedir. */
+  grantAccess: () => void;
+  /** Vuelve a elegir carpeta aunque ya haya una guardada. */
+  changeFolder: () => void;
+  /** Fotos marcadas a mano: se suman a las de tandas anteriores. */
+  addFiles: (files: File[]) => void;
+  /** Sortea un pool entero nuevo. */
+  reroll: () => void;
 }
-
-/** Techo de archivos leídos de la biblioteca: evita congelar el navegador. */
-const MAX_LIBRARY_FILES = 2000;
-const HANDLE_DB_NAME = "snaproulette";
-const HANDLE_DB_VERSION = 1;
-const HANDLE_STORE = "photo-handles";
-const HANDLE_KEY = "dir";
-
-type DirectoryPicker = (options?: DirectoryPickerOptions) => Promise<FileSystemDirectoryHandle>;
 
 interface PhotoPoolState {
   status: PhotoPoolStatus;
-  error: string | null;
-  notice: string | null;
-  selected: File[];
-  allFiles: File[];
+  fromFolder: boolean;
+  items: UploadedItem[];
+  canReroll: boolean;
+  message: string | null;
 }
 
 const INITIAL_STATE: PhotoPoolState = {
   status: "idle",
-  error: null,
-  notice: null,
-  selected: [],
-  allFiles: [],
+  fromFolder: false,
+  items: [],
+  canReroll: false,
+  message: null,
 };
 
-/**
- * Devuelve el selector nativo si existe y no estamos embebidos en un iframe de
- * otro origen (allí el permiso siempre falla), y `null` en caso contrario.
- */
-function pickDirectoryIfPossible(): DirectoryPicker | null {
-  const picker = window.showDirectoryPicker;
-  if (typeof picker !== "function") return null;
+/** Topes al recorrer la carpeta: una galería grande puede tardar mucho en el móvil. */
+const MAX_LIBRARY_FILES = 5_000;
+const MAX_WALK_MS = 8_000;
+/** Parte de la memoria del servidor que puede ocupar una sala. */
+const ROOM_BYTES = MAX_MEDIA_STORE_BYTES * 0.8;
+
+function canPickFolder(): boolean {
+  if (typeof window.showDirectoryPicker !== "function") return false;
   try {
-    if (window.self !== window.top) return null;
+    return window.self === window.top; // en un iframe ajeno el permiso siempre falla
   } catch {
-    return null; // iframe de origen cruzado: el permiso siempre fallaría
+    return false;
   }
-  return picker;
 }
 
-function isWantedMedia(file: File, mode: PhotoPoolMode): boolean {
-  if (mode === "photos") return isPhotoFile(file);
-  if (mode === "videos") return isVideoFile(file);
-  return isPhotoFile(file) || isVideoFile(file);
-}
-
-function fileKey(file: File): string {
-  return `${file.name}|${file.size}|${file.type}`;
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return "error desconocido";
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
-
-/** Quita lo que no entra en la sala y explica qué se ha quedado fuera. */
-function filterUsable(
-  files: File[],
-  mode: PhotoPoolMode,
-): { usable: File[]; notice: string | null } {
-  const wanted = files.filter((file) => isWantedMedia(file, mode));
-  const usable = wanted.filter((file) => !isTooBig(file));
-  const wrongKind = files.length - wanted.length;
-  const tooBig = wanted.length - usable.length;
-  const notices: string[] = [];
-  if (wrongKind > 0) {
-    notices.push(
-      `${wrongKind} que no ${wrongKind === 1 ? "vale" : "valen"} en el modo de esta sala`,
-    );
+function shuffled<T>(list: readonly T[]): T[] {
+  const copy = [...list];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const current = copy[i] as T;
+    copy[i] = copy[j] as T;
+    copy[j] = current;
   }
-  if (tooBig > 0) notices.push(`${tooBig} de más de 20 MB`);
-  return {
-    usable,
-    notice: notices.length > 0 ? `Descartados: ${notices.join(" y ")}.` : null,
-  };
+  return copy;
+}
+
+function fits(kind: "photo" | "video", mode: GameMode): boolean {
+  return mode === "mixed" || (mode === "photos" ? kind === "photo" : kind === "video");
+}
+
+function isUsable(file: File, mode: GameMode): boolean {
+  const kind = isVideoFile(file) ? "video" : isPhotoFile(file) ? "photo" : null;
+  return kind !== null && fits(kind, mode) && !isTooBig(file);
 }
 
 /**
- * Estado que corresponde a una biblioteca: conserva lo ya elegido que siga
- * disponible y completa los huecos al azar.
+ * Recorre la carpeta y sus subcarpetas mirando solo los nombres: abrir miles de
+ * fotos para sortear unas pocas dejaría el móvil colgado.
  */
-function poolFrom(
-  allFiles: File[],
-  keep: File[],
-  size: number,
-  notice: string | null,
-): PhotoPoolState {
-  const base = { error: null, notice, allFiles };
-  if (allFiles.length === 0) return { ...base, status: "idle", selected: [] };
-  if (allFiles.length < size) return { ...base, status: "partial", selected: allFiles };
-  const kept = keep.filter((file) => allFiles.includes(file)).slice(0, size);
-  const spare = allFiles.filter((file) => !kept.includes(file));
-  return {
-    ...base,
-    status: "ready",
-    selected: [...kept, ...sampleRandom(spare, size - kept.length)],
-  };
-}
-
-/** Fisher-Yates sobre una copia: devuelve `size` archivos al azar. */
-function sampleRandom(files: File[], size: number): File[] {
-  const shuffled = [...files];
-  for (let i = shuffled.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const current = shuffled[i];
-    const picked = shuffled[j];
-    if (current === undefined || picked === undefined) continue;
-    shuffled[i] = picked;
-    shuffled[j] = current;
-  }
-  return shuffled.slice(0, size);
-}
-
-/** Recorre la carpeta (y sus subcarpetas) quedándose con los medios admitidos. */
-async function readAllMedia(dir: FileSystemDirectoryHandle, mode: PhotoPoolMode): Promise<File[]> {
-  const found: File[] = [];
+async function listMedia(dir: FileSystemDirectoryHandle, mode: GameMode): Promise<Source[]> {
+  const found: Source[] = [];
+  const deadline = Date.now() + MAX_WALK_MS;
+  const full = () => found.length >= MAX_LIBRARY_FILES || Date.now() > deadline;
   const walk = async (current: FileSystemDirectoryHandle): Promise<void> => {
     for await (const entry of current.values()) {
-      if (found.length >= MAX_LIBRARY_FILES) return;
-      if (entry instanceof FileSystemDirectoryHandle) {
-        await walk(entry);
-        continue;
+      if (full()) return;
+      // Android guarda así las miniaturas y las fotos enviadas a la papelera.
+      if (entry.name.startsWith(".")) continue;
+      if (entry instanceof FileSystemDirectoryHandle) await walk(entry);
+      else if (entry instanceof FileSystemFileHandle) {
+        const kind = mediaKindFromName(entry.name);
+        if (kind !== null && fits(kind, mode)) found.push(entry);
       }
-      if (!(entry instanceof FileSystemFileHandle)) continue;
-      const file = await entry.getFile();
-      if (isWantedMedia(file, mode) && !isTooBig(file)) found.push(file);
     }
   };
   await walk(dir);
   return found;
 }
 
-/* ── Persistencia del handle en IndexedDB (sin dependencias) ─────────────── */
+/**
+ * Prepara el pool del jugador con archivos sorteados de su biblioteca. Nada sale
+ * del dispositivo hasta que la pantalla llama a `game.uploadPool`.
+ */
+export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPoolController {
+  const [state, setState] = useState<PhotoPoolState>(INITIAL_STATE);
+  const [canGrantFolder] = useState(canPickFolder);
+  const optsRef = useRef({ size, mode, players });
+  optsRef.current = { size, mode, players };
+  const libraryRef = useRef<Source[]>([]);
+  /** Ya han salido en algún sorteo: no se repiten mientras queden otras. */
+  const seenRef = useRef(new Set<Source>());
+  const savedDirRef = useRef<FileSystemDirectoryHandle | null>(null);
+  /** Cada sorteo invalida al anterior, y desmontar la pantalla los invalida todos. */
+  const runRef = useRef(0);
 
-function requestResult<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB no disponible"));
-  });
-}
+  const build = useCallback(async (fromFolder: boolean): Promise<void> => {
+    runRef.current += 1;
+    const run = runRef.current;
+    const { size: wanted, mode: wantedMode, players: sharing } = optsRef.current;
+    const seen = seenRef.current;
+    setState((prev) => ({ ...prev, status: "building", fromFolder, message: null }));
 
-function openHandleDb(): Promise<IDBDatabase> {
-  return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(HANDLE_DB_NAME, HANDLE_DB_VERSION);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(HANDLE_STORE)) {
-        request.result.createObjectStore(HANDLE_STORE);
+    const budget = ROOM_BYTES / Math.max(1, sharing);
+    const items: UploadedItem[] = [];
+    const heavy: { source: Source; file: File }[] = [];
+    let bytes = 0;
+    const take = async (source: Source, file: File): Promise<void> => {
+      try {
+        items.push(await fileToUploadedItem(file));
+        // Las fotos se encogen; solo los vídeos y los GIF suben enteros.
+        if (isVideoFile(file) || file.type === "image/gif") bytes += file.size;
+        seen.add(source);
+      } catch {
+        // Archivo dañado o formato que el navegador no abre: fuera del sorteo.
+        libraryRef.current = libraryRef.current.filter((other) => other !== source);
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB no disponible"));
-    request.onblocked = () => reject(new Error("IndexedDB bloqueada"));
-  });
-}
 
-function isDirectoryHandle(value: unknown): value is FileSystemDirectoryHandle {
-  return (
-    typeof value === "object" && value !== null && "kind" in value && value.kind === "directory"
+    const library = libraryRef.current;
+    const fresh = library.filter((source) => !seen.has(source));
+    const repeated = library.filter((source) => seen.has(source));
+    if (fresh.length < wanted) seen.clear();
+    // De una en una: varias fotos descomprimidas a la vez agotan la memoria del móvil.
+    for (const source of [...shuffled(fresh), ...shuffled(repeated)]) {
+      if (items.length >= wanted) break;
+      let file: File;
+      try {
+        file = source instanceof File ? source : await source.getFile();
+      } catch {
+        libraryRef.current = libraryRef.current.filter((other) => other !== source);
+        continue;
+      }
+      if (runRef.current !== run) return;
+      if (!isUsable(file, wantedMode)) {
+        libraryRef.current = libraryRef.current.filter((other) => other !== source);
+        continue;
+      }
+      if (isVideoFile(file) && bytes + file.size > budget) {
+        heavy.push({ source, file });
+        continue;
+      }
+      await take(source, file);
+      if (runRef.current !== run) return;
+    }
+    // Solo si no hay nada más ligero.
+    heavy.sort((a, b) => a.file.size - b.file.size);
+    for (const { source, file } of heavy) {
+      if (items.length >= wanted) break;
+      await take(source, file);
+      if (runRef.current !== run) return;
+    }
+
+    const missing = wanted - items.length;
+    setState({
+      status: missing > 0 ? "partial" : "ready",
+      fromFolder,
+      items,
+      canReroll: libraryRef.current.length > wanted,
+      message:
+        missing <= 0
+          ? null
+          : fromFolder
+            ? `En esa carpeta solo hay ${items.length} que sirvan y hacen falta ${wanted}.`
+            : `${missing === 1 ? "Falta 1" : `Faltan ${missing}`} para completar tu pool.`,
+    });
+  }, []);
+
+  const readFolder = useCallback(
+    async (dir: FileSystemDirectoryHandle): Promise<void> => {
+      runRef.current += 1;
+      const run = runRef.current;
+      setState({ ...INITIAL_STATE, status: "building", fromFolder: true });
+      try {
+        const library = await listMedia(dir, optsRef.current.mode);
+        if (runRef.current !== run) return;
+        libraryRef.current = library;
+        seenRef.current.clear();
+        await build(true);
+      } catch {
+        // La carpeta guardada puede haberse movido o borrado.
+        savedDirRef.current = null;
+        if (runRef.current !== run) return;
+        setState({ ...INITIAL_STATE, message: "No se pudo leer esa carpeta. Elígela otra vez." });
+      }
+    },
+    [build],
   );
-}
 
-async function storeDirHandle(dir: FileSystemDirectoryHandle): Promise<void> {
-  const db = await openHandleDb();
-  try {
-    await requestResult(
-      db.transaction(HANDLE_STORE, "readwrite").objectStore(HANDLE_STORE).put(dir, HANDLE_KEY),
-    );
-  } finally {
-    db.close();
-  }
-}
-
-async function readStoredDirHandle(): Promise<FileSystemDirectoryHandle | null> {
-  const db = await openHandleDb();
-  try {
-    const stored: unknown = await requestResult(
-      db.transaction(HANDLE_STORE, "readonly").objectStore(HANDLE_STORE).get(HANDLE_KEY),
-    );
-    return isDirectoryHandle(stored) ? stored : null;
-  } finally {
-    db.close();
-  }
-}
-
-async function readPermission(dir: FileSystemDirectoryHandle): Promise<PermissionState> {
-  const query = dir.queryPermission;
-  if (query === undefined) return "prompt";
-  try {
-    return await query.call(dir, { mode: "read" });
-  } catch {
-    return "denied";
-  }
-}
-
-/**
- * Pool de fotos local: pide acceso a la biblioteca una vez, elige `size` archivos
- * al azar y deja que el jugador tire de nuevo. Nada se sube hasta que la pantalla
- * llama a `game.uploadPool`.
- */
-export function usePhotoPool({ size, accept, mode }: PhotoPoolOptions): PhotoPoolController {
-  const [state, setState] = useState<PhotoPoolState>(INITIAL_STATE);
-  const stateRef = useRef(state);
-  stateRef.current = state;
-  const fallbackRef = useRef<HTMLInputElement | null>(null);
-  // Últimos valores de las opciones: los callbacks deben ser estables.
-  const optsRef = useRef({ size, accept, mode });
-  optsRef.current = { size, accept, mode };
-
-  /** Biblioteca leída de una carpeta: sustituye a lo que hubiera. */
-  const selectFrom = useCallback((files: File[], notice: string | null = null): void => {
-    const { size: wanted } = optsRef.current;
-    if (files.length === 0) {
-      setState({ ...INITIAL_STATE, notice, status: "error", error: "Ahí no hay nada que sirva." });
-      return;
-    }
-    setState(poolFrom(files, [], wanted, notice));
-  }, []);
-
-  /** Respaldo para Safari/Firefox/iOS: input con `webkitdirectory` + `directory`. */
-  const openFallback = useCallback((): void => {
-    const input = fallbackRef.current;
-    if (input === null) return;
-    input.setAttribute("webkitdirectory", "");
-    input.setAttribute("directory", "");
-    input.setAttribute("accept", optsRef.current.accept);
-    input.click();
-  }, []);
-
-  /** Abre el selector estándar de fotos/vídeos (galería en móviles / archivos múltiples). */
-  const openFilesPicker = useCallback((): void => {
-    const input = fallbackRef.current;
-    if (input === null) return;
-    input.removeAttribute("webkitdirectory");
-    input.removeAttribute("directory");
-    input.setAttribute("accept", optsRef.current.accept);
-    input.click();
-  }, []);
-
-  /** Abre el selector de carpetas (directorio nativo o fallback). */
-  const openFolderPicker = useCallback(async (): Promise<void> => {
-    const picker = pickDirectoryIfPossible();
-    if (picker === null) {
-      openFallback();
-      return;
-    }
-    // Si cierra el selector se queda con lo que tenía.
-    const previous = stateRef.current;
-    setState((prev) => ({ ...prev, status: "granting", error: null }));
+  const changeFolder = useCallback(async (): Promise<void> => {
+    const picker = window.showDirectoryPicker;
+    if (picker === undefined) return;
     let dir: FileSystemDirectoryHandle;
     try {
-      dir = await picker.call(window, { mode: "read" });
+      dir = await picker.call(window, { id: "snaproulette", mode: "read", startIn: "pictures" });
     } catch (error) {
-      if (isAbortError(error)) {
-        setState(previous);
-        return;
-      }
-      setState((prev) => ({
-        ...prev,
-        status: "error",
-        error: `No se pudo abrir la carpeta: ${errorMessage(error)}`,
-      }));
+      // Cerrar el selector no es un fallo: se queda todo como estaba.
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setState({ ...INITIAL_STATE, message: "No se pudo abrir la carpeta. Prueba con otra." });
       return;
     }
-    setState((prev) => ({ ...prev, status: "reading" }));
-    try {
-      await storeDirHandle(dir);
-    } catch {
-      // Persistencia es best-effort: seguimos leyendo aunque IndexedDB falle.
-    }
-    try {
-      selectFrom(await readAllMedia(dir, optsRef.current.mode));
-    } catch (error) {
-      setState((prev) => ({
-        ...prev,
-        status: "error",
-        error: `No se pudo leer la carpeta: ${errorMessage(error)}`,
-      }));
-    }
-  }, [openFallback, selectFrom]);
+    savedDirRef.current = dir;
+    saveDirectory(dir).catch(() => undefined); // solo ahorra pedirla la próxima vez
+    await readFolder(dir);
+  }, [readFolder]);
 
-  /**
-   * Archivos del selector. Los de galería se suman a los anteriores, porque
-   * desde el móvil es habitual elegirlos en varias tandas.
-   */
-  const ingest = useCallback(
+  const grantAccess = useCallback(async (): Promise<void> => {
+    const saved = savedDirRef.current;
+    if (saved?.requestPermission === undefined) return changeFolder();
+    setState({ ...INITIAL_STATE, status: "granting" });
+    const permission = await saved.requestPermission({ mode: "read" }).catch(() => "denied");
+    if (permission === "granted") return readFolder(saved);
+    savedDirRef.current = null;
+    setState({ ...INITIAL_STATE, message: "Sin permiso no se puede sortear tu pool." });
+  }, [changeFolder, readFolder]);
+
+  const addFiles = useCallback(
     (files: File[]): void => {
       if (files.length === 0) return; // selector cerrado sin elegir nada
-      const { usable, notice } = filterUsable(files, optsRef.current.mode);
-      const capped = usable.slice(0, MAX_LIBRARY_FILES);
-      if (fallbackRef.current?.hasAttribute("webkitdirectory") === true) {
-        selectFrom(capped, notice);
-        return;
-      }
-      setState((prev) => {
-        const known = new Set(prev.allFiles.map(fileKey));
-        const added = capped.filter((file) => {
-          const key = fileKey(file);
-          if (known.has(key)) return false;
-          known.add(key);
-          return true;
-        });
-        return poolFrom([...prev.allFiles, ...added], prev.selected, optsRef.current.size, notice);
+      const key = (file: File) => `${file.name}|${file.size}|${file.lastModified}`;
+      // Lo elegido a mano no se mezcla con lo de una carpeta.
+      const previous = libraryRef.current.filter((source) => source instanceof File);
+      const known = new Set(previous.map(key));
+      const added = files.filter((file) => {
+        if (!isUsable(file, optsRef.current.mode) || known.has(key(file))) return false;
+        known.add(key(file));
+        return true;
       });
+      libraryRef.current = [...previous, ...added];
+      void build(false);
     },
-    [selectFrom],
+    [build],
   );
 
-  const discard = useCallback((file: File, reason: string): void => {
-    setState((prev) =>
-      poolFrom(
-        prev.allFiles.filter((other) => other !== file),
-        prev.selected.filter((other) => other !== file),
-        optsRef.current.size,
-        prev.notice === null ? reason : `${prev.notice} ${reason}`,
-      ),
-    );
-  }, []);
+  const { fromFolder } = state;
+  const reroll = useCallback(() => void build(fromFolder), [build, fromFolder]);
 
-  const rerollAll = useCallback((): void => {
-    setState((prev) => poolFrom(prev.allFiles, [], optsRef.current.size, null));
-  }, []);
-
-  const rerollOne = useCallback((index: number): void => {
-    setState((prev) => {
-      // Solo entre las no elegidas: si no, la misma foto saldría dos veces.
-      const spare = prev.allFiles.filter((file) => !prev.selected.includes(file));
-      const next = spare[Math.floor(Math.random() * spare.length)];
-      if (prev.selected[index] === undefined || next === undefined) return prev;
-      const selected = [...prev.selected];
-      selected[index] = next;
-      return { ...prev, selected };
-    });
-  }, []);
-
-  const reset = useCallback((): void => setState(INITIAL_STATE), []);
-
-  // Al montar, recupera el handle guardado: si el permiso sigue concedido,
-  // releemos la biblioteca y entramos directo a "ready".
+  // Con el permiso ya concedido (p. ej. en la revancha) el pool sale solo.
   useEffect(() => {
-    if (pickDirectoryIfPossible() === null) return;
-    let cancelled = false;
-    const restore = async (): Promise<void> => {
-      const stored = await readStoredDirHandle();
-      if (stored === null || cancelled) return;
-      if ((await readPermission(stored)) !== "granted") return;
-      if (cancelled) return;
-      setState((prev) => ({ ...prev, status: "reading", error: null }));
-      try {
-        const files = await readAllMedia(stored, optsRef.current.mode);
-        if (cancelled) return;
-        selectFrom(files);
-      } catch (error) {
-        if (cancelled) return;
-        setState((prev) => ({
-          ...prev,
-          status: "error",
-          error: `No se pudo leer la carpeta: ${errorMessage(error)}`,
-        }));
-      }
-    };
-    restore().catch(() => {
-      // Sin IndexedDB o handle corrupto: se vuelve a pedir permiso.
-    });
+    if (canGrantFolder) {
+      const run = runRef.current;
+      loadDirectory()
+        .then(async (dir) => {
+          if (dir === null) return;
+          savedDirRef.current = dir;
+          const permission = await dir.queryPermission?.({ mode: "read" });
+          if (permission === "granted" && runRef.current === run) await readFolder(dir);
+        })
+        .catch(() => undefined); // sin IndexedDB se vuelve a pedir la carpeta
+    }
     return () => {
-      cancelled = true;
+      runRef.current += 1;
     };
-  }, [selectFrom]);
+  }, [canGrantFolder, readFolder]);
 
   return {
-    status: state.status,
-    error: state.error,
-    notice: state.notice,
-    selected: state.selected,
-    allFiles: state.allFiles,
-    openFilesPicker,
-    openFolderPicker,
-    rerollAll,
-    rerollOne,
-    ingest,
-    discard,
-    reset,
-    fallbackRef,
+    ...state,
+    canGrantFolder,
+    grantAccess: () => void grantAccess(),
+    changeFolder: () => void changeFolder(),
+    addFiles,
+    reroll,
   };
 }

@@ -6,7 +6,7 @@ Un juego rápido para picarte con tus amigos: cada uno conecta su móvil a la mi
 
 1. Creas una sala o entras con un código de 5 letras (o pasando directamente el enlace de la sala).
 2. Eliges qué entra en juego: solo fotos, solo vídeos o modo mixto, y cuántas rondas queréis.
-3. Cada jugador prepara su lote. Elige fotos y vídeos de la galería, en las tandas que quieras, o una carpeta entera. Si pasas más de los necesarios, el juego sortea cuáles entran.
+3. Cada jugador da acceso a sus fotos y el juego le sortea una pool. Si no le convence, sortea otra entera; cuando la acepta, se sube.
 4. Empieza la partida: foto en pantalla, cuenta atrás y botones con los nombres de todos para votar.
 5. Al terminar, el host pulsa "Jugar de nuevo" y volvéis todos a la sala. Ahí puede cambiar el modo, las rondas y su duración, y también puede entrar quien llegó tarde.
 
@@ -54,6 +54,7 @@ npm run bot -- CODIGO
 - **Cero archivos en disco:** Las fotos y vídeos se guardan solo en la memoria RAM del servidor mientras la sala está viva. Si la sala se cierra o la gente se va, se limpian solas.
 - **Comprobación real de archivos:** El servidor no se fía de la extensión que diga el navegador; mira los primeros bytes de cada archivo para confirmar que de verdad es una imagen o un vídeo válido.
 - **Subidas controladas:** Cada foto se sube por separado con confirmación (ACK) para no saturar el canal del socket con paquetes gigantes.
+- **Acceso a las fotos:** En Android y en el ordenador, con un navegador que tenga `showDirectoryPicker` (Chrome, Edge o Samsung Internet recientes), das permiso a la carpeta de la cámara y el juego la recuerda. En iPhone y en Firefox una web no puede pedir la galería entera: hay que marcar las fotos en el selector del sistema y el sorteo se hace entre esas.
 - **Fotos ligeras y sin ubicación:** El navegador reduce cada foto (1600 px como mucho) antes de subirla, y con eso desaparecen los metadatos, incluida la ubicación GPS. Los vídeos y los GIF se suben tal cual, con sus metadatos, y hasta 20 MB cada uno.
 - **Reconexión:** Si se te apaga la pantalla, se corta la red o recargas sin querer, vuelves solo a la partida. Tu sitio se guarda 3 minutos en el lobby y 1 minuto mientras se preparan las fotos. Si cerraste la pestaña, entra con el mismo nombre y el código.
 - **Nadie bloquea la partida:** El host puede expulsar a un jugador o empezar sin esperar a quien no ha terminado sus fotos. Si el que está parado es el host, a los 90 segundos puede empezar cualquiera que esté listo.

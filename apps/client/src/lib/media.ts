@@ -11,6 +11,13 @@ const THUMB_TIMEOUT_MS = 6_000;
 /** Algunos sistemas entregan el archivo sin `type`: la extensión también cuenta. */
 const HEIC_EXTENSION = /\.(heic|heif)$/i;
 const VIDEO_EXTENSION = /\.(mp4|m4v|mov|webm)$/i;
+const PHOTO_EXTENSION = /\.(jpe?g|png|webp|gif|avif|heic|heif)$/i;
+
+/** Tipo según la extensión, para no tener que abrir el archivo. */
+export function mediaKindFromName(name: string): "photo" | "video" | null {
+  if (VIDEO_EXTENSION.test(name)) return "video";
+  return PHOTO_EXTENSION.test(name) ? "photo" : null;
+}
 
 function isHeic(file: File): boolean {
   return file.type === "image/heic" || file.type === "image/heif" || HEIC_EXTENSION.test(file.name);
