@@ -53,6 +53,7 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   ".txt": "text/plain; charset=utf-8",
   ".map": "application/json; charset=utf-8",
   ".woff2": "font/woff2",
+  ".apk": "application/vnd.android.package-archive",
 };
 
 const IMMUTABLE_ASSET_PATTERN = /\/[a-zA-Z0-9_-]{8,}\.(?:js|css|svg|png|ico|woff2)$/;

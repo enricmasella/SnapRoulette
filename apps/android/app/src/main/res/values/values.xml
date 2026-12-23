@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SnapRoulette</string>
+    <string name="opening">Poniendo la mesa</string>
+    <string name="offline">No se ha podido abrir SnapRoulette. Comprueba la conexión.</string>
+    <string name="retry">Reintentar</string>
+
+    <color name="table">#E2BB55</color>
+    <color name="ink">#2B2112</color>
+    <color name="paper">#FBFAF6</color>
+
+    <style name="Table" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/table</item>
+        <item name="android:colorAccent">@color/ink</item>
+        <item name="android:statusBarColor">@color/table</item>
+        <item name="android:navigationBarColor">@color/table</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

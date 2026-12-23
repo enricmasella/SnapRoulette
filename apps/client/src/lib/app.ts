@@ -1,13 +1,16 @@
 import type { GameMode, MediaKind } from "@snaproulette/shared";
 
 /**
- * Galería del móvil dentro de la app de Android. La app carga esta misma web y
- * contesta ella a las rutas de `/__galeria`, que en un navegador no existen; por
- * eso no hay ningún objeto global que otra página pudiera usar.
+ * Lo que la app de Android hace por la web. La app carga esta misma página y
+ * contesta ella a las rutas de `/__app`, que en un navegador no existen; por eso
+ * no hay ningún objeto global que otra página pudiera usar.
  */
-const BASE = "/__galeria";
+const BASE = "/__app";
 
 export const IN_APP = /\bSnapRouletteApp\//.test(navigator.userAgent);
+
+/** Una web no puede pedir permiso para toda la galería; la app sí. */
+export const SUGGEST_APP = !IN_APP && /\bAndroid\b/.test(navigator.userAgent);
 
 /**
  * - `some`: Android 14 deja dar permiso solo a unas cuantas fotos.
@@ -46,7 +49,7 @@ export async function openGallery(
   mode: GameMode,
   ask: boolean,
 ): Promise<{ access: GalleryAccess; files: GalleryFile[] }> {
-  const response = await fetch(`${BASE}/lista?modo=${mode}&pedir=${ask ? 1 : 0}`);
+  const response = await fetch(`${BASE}/galeria?modo=${mode}&pedir=${ask ? 1 : 0}`);
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || !("access" in body && "files" in body)) {
     throw new Error("Respuesta inesperada de la app");
@@ -61,4 +64,9 @@ export async function openGallery(
 /** Abre los ajustes de permisos de la app. */
 export function openAppSettings(): void {
   fetch(`${BASE}/ajustes`).catch(() => undefined);
+}
+
+/** Abre el menú de compartir del móvil: el WebView no tiene `navigator.share`. */
+export function shareFromApp(text: string): void {
+  fetch(`${BASE}/compartir?texto=${encodeURIComponent(text)}`).catch(() => undefined);
 }

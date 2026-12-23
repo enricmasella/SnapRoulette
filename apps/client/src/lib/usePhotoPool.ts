@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { MAX_MEDIA_STORE_BYTES } from "@snaproulette/shared";
 import type { GameMode, UploadedItem } from "@snaproulette/shared";
 
+import { type GalleryAccess, type GalleryFile, IN_APP, openGallery } from "./app";
 import { loadDirectory, saveDirectory } from "./directoryStore";
-import { type GalleryAccess, type GalleryFile, IN_APP, openGallery } from "./gallery";
 import { fileToUploadedItem, isPhotoFile, isTooBig, isVideoFile, mediaKindFromName } from "./media";
 
 /**

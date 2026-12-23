@@ -5,6 +5,7 @@ import type { RoomConfig } from "@snaproulette/shared";
 import { PlayerLabel } from "../components/PlayerLabel";
 import { ModePicker, RangeField, describeConfig } from "../components/RoomConfigFields";
 import { Button, Envelope } from "../components/ui";
+import { IN_APP, shareFromApp } from "../lib/app";
 import type { SnapGame } from "../lib/useSnapGame";
 
 const MAX_PLAYERS = 10;
@@ -52,11 +53,13 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
   };
 
   const invite = async () => {
+    const text = `Entra en mi sala de SnapRoulette, código ${room.code}`;
+    if (IN_APP) return shareFromApp(`${text}: ${url}`);
     if (typeof navigator.share !== "function") return copyLink();
     try {
       await navigator.share({
         title: "SnapRoulette",
-        text: `Entra en mi sala de SnapRoulette, código ${room.code}`,
+        text,
         url,
       });
     } catch (error) {

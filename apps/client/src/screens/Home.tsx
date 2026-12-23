@@ -8,6 +8,7 @@ import rocket from "../assets/cohete.jpg";
 import cat from "../assets/gato.jpg";
 import { Print } from "../components/Print";
 import { Button, Envelope, Logo } from "../components/ui";
+import { SUGGEST_APP } from "../lib/app";
 import { useSize } from "../lib/useSize";
 import type { SnapGame } from "../lib/useSnapGame";
 
@@ -157,6 +158,11 @@ export function HomeScreen({ game }: { game: SnapGame }) {
           )}
         </form>
       </Envelope>
+      {SUGGEST_APP && (
+        <p className="get-app">
+          En Android, <a href="/SnapRoulette.apk">la app</a> saca las fotos de tu galería ella sola.
+        </p>
+      )}
     </main>
   );
 }

@@ -8,7 +8,7 @@ import { Lightbox } from "../components/Lightbox";
 import { PlayerLabel } from "../components/PlayerLabel";
 import { MediaFace, Print } from "../components/Print";
 import { Button, Envelope, Loading } from "../components/ui";
-import { openAppSettings } from "../lib/gallery";
+import { openAppSettings } from "../lib/app";
 import type { Pose } from "../lib/spring";
 import { usePhotoPool } from "../lib/usePhotoPool";
 import { useSize } from "../lib/useSize";

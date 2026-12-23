@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "dev.nk.snaproulette",
+      "sha256_cert_fingerprints": [
+        "94:F1:EA:8B:41:78:92:47:1A:33:AD:E1:6F:21:31:5B:23:A9:7A:B3:4E:BE:B0:3F:60:B5:9E:77:ED:03:CB:A9"
+      ]
+    }
+  }
+]

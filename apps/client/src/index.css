@@ -245,6 +245,16 @@ h2 {
   margin-bottom: 8px;
 }
 
+.get-app {
+  margin-top: 18px;
+  font-size: 15px;
+}
+
+.get-app a {
+  color: inherit;
+  font-weight: 750;
+}
+
 .home form {
   display: flex;
   flex-direction: column;

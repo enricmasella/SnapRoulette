@@ -49,6 +49,32 @@ npm test
 npm run bot -- CODIGO
 ```
 
+## La app para Android
+
+Una web no puede pedir permiso para toda la galería. La app de `apps/android` sí: abre esta misma web y le da acceso a las fotos, así que el diseño y el juego se actualizan solos con cada despliegue. Funciona desde Android 9.
+
+La web reconoce la app por el agente de usuario (`SnapRouletteApp/`) y le habla con rutas que la app contesta en el propio móvil, sin pasar por internet (`apps/client/src/lib/app.ts`):
+
+| Ruta | Qué hace |
+| --- | --- |
+| `/__app/galeria?modo=photos\|videos\|mixed&pedir=0\|1` | Lista de la galería y estado del permiso; con `pedir=1` lo pide |
+| `/__app/archivo/{photo\|video}/{id}` | Una foto (JPEG de 1600 px como mucho) o un vídeo |
+| `/__app/ajustes` | Abre los permisos de la app |
+| `/__app/compartir?texto=` | Abre el menú de compartir |
+
+```bash
+cd apps/android
+
+# Versión de prueba contra el servidor de tu ordenador, vista desde el emulador
+./gradlew assembleDebug -PserverUrl=http://10.0.2.2:3001
+
+# Versión firmada: sube antes versionCode y versionName en app/build.gradle
+SNAP_KEYSTORE=/ruta/snaproulette.jks SNAP_KEYSTORE_PASSWORD=... ./gradlew assembleRelease
+cp app/build/outputs/apk/release/app-release.apk ../client/public/SnapRoulette.apk
+```
+
+La clave de firma no está en el repositorio. Sin ella no se puede actualizar una app ya instalada, y si se cambia hay que poner la huella nueva en `apps/client/public/.well-known/assetlinks.json`, que es lo que hace que los enlaces de invitación abran la app.
+
 ## Detalles del servidor
 
 - **Cero archivos en disco:** Las fotos y vídeos se guardan solo en la memoria RAM del servidor mientras la sala está viva. Si la sala se cierra o la gente se va, se limpian solas.

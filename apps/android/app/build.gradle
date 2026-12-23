@@ -1,0 +1,63 @@
+plugins {
+    id "com.android.application"
+}
+
+// La clave no está en el repositorio: se pasa con variables de entorno.
+def keystore = System.getenv("SNAP_KEYSTORE")
+
+android {
+    namespace = "dev.nk.snaproulette"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "dev.nk.snaproulette"
+        minSdk = 28 // ImageDecoder, que abre HEIC y endereza las fotos
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1.0.0"
+        // Otra dirección para probar: ./gradlew assembleDebug -PserverUrl=http://10.0.2.2:3001
+        def server = findProperty("serverUrl") ?: "https://snaproulette-production.up.railway.app"
+        buildConfigField "String", "SERVER", "\"${server}\""
+        manifestPlaceholders = [serverHost: new URI(server).host]
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    signingConfigs {
+        release {
+            if (keystore != null) {
+                storeFile = file(keystore)
+                storePassword = System.getenv("SNAP_KEYSTORE_PASSWORD")
+                keyAlias = "snaproulette"
+                keyPassword = System.getenv("SNAP_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+        }
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt")
+            signingConfig = keystore != null ? signingConfigs.release : null
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        warningsAsErrors = true
+        // Avisan de versiones nuevas: no deben romper una compilación que funcionaba.
+        disable "GradleDependency", "AndroidGradlePluginVersion", "OldTargetApi"
+        // Recomienda una anotación de androidx, y la app no lleva dependencias.
+        disable "UseRequiresApi"
+    }
+}
