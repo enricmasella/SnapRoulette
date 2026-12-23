@@ -13,6 +13,7 @@ import type { Pose } from "../lib/spring";
 import { usePhotoPool } from "../lib/usePhotoPool";
 import { useSize } from "../lib/useSize";
 import type { SnapGame } from "../lib/useSnapGame";
+import { useWide } from "../lib/useWide";
 
 const ACCEPT_BY_MODE: Record<GameMode, string> = {
   photos: "image/*,image/heic,image/heif",
@@ -58,6 +59,7 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
   const [enlarged, setEnlarged] = useState<MediaItem | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [table, tableRef] = useSize();
+  const wide = useWide();
   const fileInput = useRef<HTMLInputElement>(null);
 
   const mode: GameMode = room?.config.mode ?? "mixed";
@@ -127,13 +129,13 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
       r: TILTS[index % TILTS.length] ?? 0,
     };
   };
-  /** Ya subida: detrás de la hoja, asomando por arriba. */
+  /** Ya subida: detrás de la hoja, asomando por arriba, o en abanico si la hoja está al lado. */
   const tucked = (index: number): Pose => {
     const spread = (index - (count - 1) / 2) / Math.max(1, count - 1);
     const scale = Math.min(1.25, (height * 0.62) / printHeight, (width * 0.5) / printWidth);
     return {
       x: width / 2 + spread * width * 0.44,
-      y: height - printHeight * scale * 0.3 + Math.abs(spread) * 20,
+      y: (wide ? height / 2 : height - printHeight * scale * 0.3) + Math.abs(spread) * 20,
       r: spread * 20,
       scale,
     };

@@ -55,6 +55,21 @@ html {
   overscroll-behavior: none;
 }
 
+/* Los nombres sin espacios se parten por sílabas, pero solo los muy largos. */
+@supports (hyphenate-limit-chars: 14) {
+  h1,
+  h2,
+  .fit > span {
+    hyphens: auto;
+    hyphenate-limit-chars: 14 4 4;
+  }
+}
+
+/* Las copias entran volando desde fuera: que no ensanchen la página. */
+#root {
+  overflow-x: clip;
+}
+
 button,
 input {
   font: inherit;
@@ -338,6 +353,20 @@ h2 {
   opacity: 1;
 }
 
+.missing {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--brand);
+}
+
+.missing:not(:empty) {
+  margin-top: 6px;
+}
+
+.join .missing {
+  grid-column: 1 / -1;
+}
+
 .join {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -401,12 +430,6 @@ h2 {
   gap: 10px;
 }
 
-/* En el sobre hay menos sitio: cada etiqueta, a su medida. */
-.sheet .labels {
-  display: flex;
-  flex-wrap: wrap;
-}
-
 .label {
   position: relative;
   display: flex;
@@ -448,25 +471,29 @@ h2 {
   line-height: 1.2;
 }
 
-.label-name,
 .label-note {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.label-name {
-  display: -webkit-box;
-  font-size: 17px;
-  font-weight: 750;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.label-note {
   font-size: 14px;
+}
+
+/* El nombre se encoge hasta caber en su sitio */
+.fit {
+  display: block;
+  width: 100%;
+  container-type: inline-size;
+}
+
+.fit > span {
+  display: block;
+  font-size: clamp(11px, calc(100cqi / var(--width)), var(--fit, 18px));
+  font-weight: 750;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.fit-line > span {
+  font-weight: inherit;
 }
 
 .label-away {
@@ -595,6 +622,10 @@ h2 {
   gap: 10px;
 }
 
+.row > .button {
+  padding-inline: 8px;
+}
+
 .row > :only-child {
   grid-column: 1 / -1;
 }
@@ -654,28 +685,17 @@ h2 {
 
 .seat {
   position: absolute;
-  height: 48px;
-  padding: 0 8px;
+  padding: 0 6px;
   overflow: hidden;
   border: 3px solid var(--paper);
   border-radius: 10px;
   background: var(--paper);
   color: var(--ink);
   box-shadow: 2px 3px 0 var(--shadow);
-  font-size: 19px;
+  --fit: 20px;
   font-weight: 750;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   translate: -50% -50%;
   transition: scale 0.18s var(--pop), background-color 0.15s, color 0.15s, opacity 0.2s;
-}
-
-.seat-long {
-  padding: 0 5px;
-  font-size: 14px;
-  line-height: 1.1;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 .seat:disabled {
@@ -702,10 +722,10 @@ h2 {
 
 .hint {
   position: absolute;
-  left: 16px;
-  right: 16px;
   font-size: 18px;
   font-weight: 700;
+  line-height: 1.25;
+  text-wrap: balance;
   text-align: center;
   pointer-events: none;
 }
@@ -768,25 +788,19 @@ h2 {
 }
 
 .hit {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 5px;
-  max-width: 100%;
-  padding: 1px 8px 1px 6px;
+  padding: 1px 6px;
+  margin-left: -6px;
   border-radius: 5px;
   background: var(--tint);
   font-weight: 700;
-  line-height: 1.4;
-  vertical-align: middle;
-}
-
-.hit > :last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Tabla de votos */
 .scores {
+  --fit: 16px;
   table-layout: fixed;
   font-variant-numeric: tabular-nums;
 }
@@ -828,13 +842,17 @@ h2 {
 }
 
 .verdict .number {
-  width: 3.5em;
+  width: 3.1em;
 }
 
 .scores-tight th,
 .scores-tight td {
   height: 27px;
   font-size: 15px;
+}
+
+.scores-tight {
+  --fit: 15px;
 }
 
 .check-icon {
@@ -895,14 +913,6 @@ h2 {
   position: relative;
 }
 
-.ranking b {
-  display: block;
-  font-size: 18px;
-  font-weight: 750;
-  line-height: 1.15;
-  overflow-wrap: anywhere;
-}
-
 .ranking small {
   display: block;
   font-size: 14px;
@@ -923,8 +933,8 @@ h2 {
   background: var(--brand);
 }
 
-.ranking-first b {
-  font-size: 24px;
+.ranking-first {
+  --fit: 24px;
 }
 
 .ranking-first strong {
@@ -973,6 +983,14 @@ h2 {
   box-shadow: 4px 5px 0 var(--shadow);
   translate: -50% 0;
   animation: appear 0.2s ease-out both;
+}
+
+/* Tumbado, a la izquierda: en el centro taparía la hoja */
+@media (max-height: 480px) {
+  .toast {
+    left: 14px;
+    translate: none;
+  }
 }
 
 .toast p {
@@ -1088,17 +1106,298 @@ h2 {
   }
 }
 
-@media (min-width: 700px) {
+/* Tablet de pie: más ancho y centrado, sin dejar todo pegado a un borde */
+@media (min-width: 700px) and (orientation: portrait) {
+  .screen {
+    max-width: 580px;
+    justify-content: center;
+  }
+
+  .pool {
+    max-width: 680px;
+  }
+
   .lobby .sheet,
   .results footer {
     margin-top: 0;
   }
+
+  .peeking {
+    flex: 0 1 340px;
+  }
+
+  .sheet {
+    padding: 30px 28px 26px;
+  }
 }
 
-@media (max-height: 620px) {
+/* Móvil o tablet tumbados y ordenador: dos columnas. Igual que `useWide`. */
+@media (min-width: 560px) and (orientation: landscape) {
+  .home,
+  .lobby,
+  .pool,
+  .results {
+    display: grid;
+    align-content: center;
+    column-gap: clamp(24px, 5vw, 72px);
+    max-width: 1080px;
+    padding-inline: clamp(18px, 3vw, 40px);
+  }
+
+  .home {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+  }
+
+  .home .peeking {
+    height: min(76dvh, 640px);
+  }
+
+  .home .sheet {
+    grid-area: 1 / 2 / span 2;
+    align-self: center;
+  }
+
+  .get-app {
+    text-align: center;
+  }
+
+  .lobby {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .lobby .sheet {
+    grid-area: 1 / 2 / span 2;
+    align-self: start;
+    margin-top: 0;
+  }
+
+  /* Alto según el contenido y centrada: así las filas no se separan para llenar la pantalla. */
+  #root:has(> .lobby) {
+    display: grid;
+    align-items: center;
+    min-height: 100dvh;
+  }
+
+  .lobby {
+    grid-template-rows: auto 1fr;
+    width: 100%;
+    min-height: 0;
+  }
+
+  .pool {
+    grid-template-rows: 1fr 1fr;
+    grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
+    gap: 18px clamp(24px, 4vw, 56px);
+    max-width: 1240px;
+    min-height: 0;
+    overflow: hidden auto;
+  }
+
+  .pool h1 {
+    align-self: end;
+  }
+
+  .pool > :is(footer, .sheet) {
+    align-self: start;
+  }
+
+  .pool-table {
+    grid-area: 1 / 2 / span 2;
+    height: calc(100dvh - 48px - var(--top) - var(--bottom));
+    margin: 0;
+  }
+
+  .results {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
+    max-width: 1000px;
+  }
+
+  .ranking {
+    grid-area: 1 / 2 / span 2;
+    align-self: center;
+  }
+
+  .results header {
+    align-self: end;
+  }
+
+  .results footer {
+    align-self: start;
+    margin-top: 0;
+  }
+
+  .verdict {
+    top: calc(50% + 28px);
+    right: clamp(20px, 5vw, 110px);
+    bottom: auto;
+    left: auto;
+    width: min(46%, 540px);
+    max-height: calc(100dvh - 72px);
+    padding: 20px 22px;
+    border-radius: var(--radius);
+    overflow-y: auto;
+    translate: 0 -50%;
+  }
+}
+
+/* Monitor grande: todo a mayor escala para que no quede perdido en el centro */
+@media (min-width: 1600px) and (min-height: 860px) {
+  .home,
+  .lobby,
+  .pool,
+  .results {
+    --zoom: 1.25;
+    zoom: var(--zoom);
+  }
+
+  .home,
+  .results {
+    min-height: calc(100dvh / var(--zoom));
+  }
+
+  .pool {
+    height: calc(100dvh / var(--zoom));
+  }
+
+  .pool-table {
+    height: calc(100dvh / var(--zoom) - 48px);
+  }
+
+  .verdict {
+    width: min(42%, 660px);
+    padding: 26px 28px;
+  }
+
+  .verdict h2 {
+    font-size: 46px;
+  }
+
+  .verdict > p,
+  .scores {
+    --fit: 20px;
+    font-size: 20px;
+  }
+
   .scores th,
   .scores td {
-    height: 26px;
+    height: 38px;
+    font-size: 19px;
+  }
+
+  /* Va dentro de `.pool`, pero ocupa la pantalla entera. */
+  .lightbox {
+    zoom: calc(1 / var(--zoom));
+  }
+}
+
+/* Poco alto: móvil tumbado o muy pequeño */
+@media (max-height: 600px) {
+  .peeking {
+    min-height: 84px;
+  }
+
+  .logo {
+    font-size: min(32px, 8.4vw);
+    white-space: nowrap;
+  }
+
+  .logo br {
+    display: none;
+  }
+
+  .home .sheet {
+    padding-block: 18px;
+  }
+
+  .home form {
+    gap: 11px;
+  }
+
+  .verdict {
+    gap: 4px;
+    padding-top: 12px;
+    padding-bottom: calc(10px + var(--bottom));
+  }
+
+  .verdict h2 {
+    font-size: 24px;
+  }
+
+  .verdict > p {
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .scores th,
+  .scores td {
+    height: 28px;
+  }
+
+  .scores.scores-tight th,
+  .scores.scores-tight td {
+    height: 22px;
+    font-size: 14px;
+  }
+
+  .scores-tight {
+    --fit: 14px;
+  }
+}
+
+@media (max-height: 480px) {
+  .screen {
+    padding-block: calc(14px + var(--top)) calc(14px + var(--bottom));
+  }
+
+  #root:has(> .results) {
+    display: grid;
+    align-items: center;
+    min-height: 100dvh;
+  }
+
+  .results {
+    grid-template-rows: auto 1fr;
+    width: 100%;
+    min-height: 0;
+  }
+
+  .sheet {
+    gap: 9px;
+    padding: 14px 18px;
+  }
+
+  .home form {
+    gap: 9px;
+  }
+
+  .home .lead {
+    max-width: none;
+    font-size: 16px;
+  }
+
+  .home .field input,
+  .button {
+    min-height: 46px;
+    height: 46px;
+  }
+
+  .round-bar {
+    height: calc(46px + var(--top));
+    padding-bottom: 12px;
+  }
+
+  .round-bar [role="timer"] {
+    font-size: 26px;
+  }
+
+  .pool-table {
+    height: calc(100dvh - 28px - var(--top) - var(--bottom));
+  }
+
+  .verdict {
+    top: 50%;
+    max-height: calc(100dvh - 20px);
+    padding: 10px 18px;
   }
 }
 

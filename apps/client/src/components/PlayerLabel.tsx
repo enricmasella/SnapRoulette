@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { Player } from "@snaproulette/shared";
 
+import { FitName } from "./FitName";
 import { CloseIcon } from "./ui";
 
 const CONFIRM_MS = 3_000;
@@ -31,7 +32,7 @@ export function PlayerLabel({ player, isMe, onKick }: PlayerLabelProps) {
   return (
     <li className={`label ${player.connected ? "" : "label-away"}`}>
       <span className="label-text">
-        <span className="label-name">{player.name}</span>
+        <FitName name={player.name} />
         {notes.length > 0 && <span className="label-note">{notes}</span>}
       </span>
       {onKick !== undefined && (

@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 
+import { FitName } from "../components/FitName";
 import { Button } from "../components/ui";
 import { useRevealTable } from "../lib/useRevealTable";
 import type { SnapGame } from "../lib/useSnapGame";
@@ -52,7 +53,7 @@ export function ResultsScreen({ game }: { game: SnapGame }) {
               {/* A igualdad de puntos, mismo puesto: 1, 1, 3. */}
               <span>{1 + standings.filter((q) => q.score > p.score).length}</span>
               <span>
-                <b>{p.playerId === myId ? `${p.name} (tú)` : p.name}</b>
+                <FitName name={p.playerId === myId ? `${p.name} (tú)` : p.name} />
                 <small>
                   Aciertos: {p.hits} de {p.turns}
                 </small>

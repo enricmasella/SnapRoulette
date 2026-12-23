@@ -4,6 +4,7 @@ import type { PointerEvent, SyntheticEvent } from "react";
 import { OWNER_BONUS, computeVideoPlaybackRate } from "@snaproulette/shared";
 import type { Player, RoundRevealPayload } from "@snaproulette/shared";
 
+import { FitName } from "../components/FitName";
 import { Print } from "../components/Print";
 import { CheckIcon } from "../components/ui";
 import { type Body, HELD, type Pose, REST } from "../lib/spring";
@@ -11,6 +12,7 @@ import { useNow } from "../lib/useNow";
 import { useRevealTable } from "../lib/useRevealTable";
 import { useSize } from "../lib/useSize";
 import type { CurrentRound, SnapGame } from "../lib/useSnapGame";
+import { useWide } from "../lib/useWide";
 
 interface GameScreenProps {
   game: SnapGame;
@@ -20,26 +22,55 @@ interface GameScreenProps {
 interface Spot {
   x: number;
   y: number;
-  /** Ancho disponible para el nombre. */
-  room: number;
+  width: number;
+  height: number;
 }
 
-const ROW_HEIGHT = 50;
-const PER_ROW = 3;
-const THROW_SPRING = { stiffness: 90, damping: 15 };
-const MAX_SEAT_WIDTH = 190;
+/** El hueco que dejan los nombres: ahí va la foto con su pista. */
+interface Hole {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
-/** Reparte los nombres por los bordes de arriba y de abajo: vale de 2 a 10. */
-function seats(
-  count: number,
-  width: number,
-  height: number,
-  start: number,
-): { spots: Spot[]; rows: number[] } {
-  const spots: Spot[] = [];
+const ROW_HEIGHT = 52;
+const SEAT_HEIGHT = 48;
+const MAX_SEAT_WIDTH = 190;
+const EDGE = 12;
+/** Sitio para la pista de debajo de la foto, que en móviles estrechos ocupa dos líneas. */
+const HINT_HEIGHT = 54;
+const THROW_SPRING = { stiffness: 90, damping: 15 };
+
+/** Separación de la tabla de votos con el borde derecho. Igual que en el CSS. */
+const verdictMargin = (width: number) => Math.max(20, Math.min(110, width * 0.05));
+
+/** Reparte los nombres por los bordes, de 2 a 10. `start` es donde acaba la barra del tiempo. */
+function seats(count: number, width: number, height: number, start: number) {
+  // Con el móvil tumbado no hay alto para filas: van en dos columnas, a los lados.
+  if (width > height && height < 560) {
+    const column = Math.min(MAX_SEAT_WIDTH, width * 0.25);
+    const left = Math.ceil(count / 2);
+    const step = Math.min(ROW_HEIGHT + 8, (height - start - EDGE) / left);
+    const middle = (start + height - EDGE) / 2;
+    const spots = Array.from({ length: count }, (_, i): Spot => {
+      const inside = i < left ? left : count - left;
+      return {
+        x: i < left ? EDGE + column / 2 : width - EDGE - column / 2,
+        y: middle + ((i < left ? i : i - left) - (inside - 1) / 2) * step,
+        width: column,
+        height: Math.min(SEAT_HEIGHT, step - 4),
+      };
+    });
+    const x = column + EDGE * 2;
+    const hole: Hole = { x, y: start, width: width - x * 2, height: height - start - EDGE };
+    return { spots, hole, beside: true };
+  }
+  const perRow = Math.max(3, Math.min(5, Math.floor(width / MAX_SEAT_WIDTH)));
   const top = Math.ceil(count / 2);
-  const rows = [top, count - top].map((side, edge) => {
-    const lines = Math.ceil(side / PER_ROW);
+  const spots: Spot[] = [];
+  const [above = 0, below = 0] = [top, count - top].map((side, edge) => {
+    const lines = Math.ceil(side / perRow);
     const perLine = Math.ceil(side / Math.max(1, lines));
     const column = Math.min((width - 20) / perLine, MAX_SEAT_WIDTH);
     for (let i = 0; i < side; i += 1) {
@@ -49,12 +80,15 @@ function seats(
       spots.push({
         x: width / 2 + ((i % perLine) - (inLine - 1) / 2) * column,
         y: edge === 0 ? start + fromTop : height - ROW_HEIGHT * (lines - 1 - line + 0.5) - 14,
-        room: column - 8,
+        width: column - 8,
+        height: SEAT_HEIGHT,
       });
     }
-    return lines * ROW_HEIGHT + (edge === 0 ? start : 14);
+    return lines * ROW_HEIGHT;
   });
-  return { spots, rows };
+  const y = start + above;
+  const hole: Hole = { x: 0, y, width, height: height - 14 - below - y };
+  return { spots, hole, beside: false };
 }
 
 /** Nombre hacia el que va la foto, o `null` si apenas se ha movido. */
@@ -109,39 +143,51 @@ export function GameScreen({ game, round }: GameScreenProps) {
   }, [revealed]);
 
   useRevealTable(revealed);
+  const wide = useWide();
 
   if (room === null || myId === null) return null;
 
   const { players } = room;
   const { width, height } = table;
-  const { spots, rows } = seats(players.length, width, height, bar.height + 10);
+  const { spots, hole, beside } = seats(players.length, width, height, bar.height + 10);
   const remaining = Math.max(0, Math.ceil((round.targetTs - now) / 1000));
   const timeUp = now >= round.targetTs;
   const open = !timeUp && !revealed && guessedId === null;
 
   // La foto ocupa el hueco entre los nombres sin deformarse, con sitio para la pista.
-  const [topRows = 0, bottomRows = 0] = rows;
-  const free = Math.max(120, height - topRows - bottomRows - 64);
-  const maxWidth = Math.min(width * 0.84, 520);
-  const photoWidth = Math.min(maxWidth, free * ratio);
+  // Los márgenes cuentan con que va un poco girada y las esquinas sobresalen.
+  const maxHeight = Math.max(90, hole.height - HINT_HEIGHT - 32);
+  const photoWidth = Math.min(hole.width * 0.86, 820, maxHeight * ratio);
   const photoHeight = photoWidth / ratio;
-  const center = { x: width / 2, y: topRows + 10 + free / 2 };
+  const center = { x: hole.x + hole.width / 2, y: hole.y + 18 + maxHeight / 2 };
+
+  /** Con la copia pegada al nombre de un lado, la pista se estrecha para no quedar debajo. */
+  const hintInset = beside && guessedId !== null ? 116 : 12;
 
   const guessedIndex = players.findIndex((p) => p.id === guessedId);
   const guessedSpot = spots[guessedIndex];
   let pose: Pose = { ...center, r: -2 };
   let spring = REST;
   if (revealed) {
-    const area = Math.max(110, height - verdict.height - bar.height);
-    const scale = Math.min(1, (area - 28) / photoHeight);
-    pose = { x: width / 2, y: bar.height + area / 2, r: 2, scale };
+    // La tabla va debajo o, si hay ancho, al lado: la foto se queda con lo demás.
+    const freeWidth = wide ? width - verdict.width - verdictMargin(width) : width;
+    const freeHeight = Math.max(90, height - bar.height - (wide ? 0 : verdict.height));
+    const scale = Math.min(1, (freeHeight - 32) / photoHeight, (freeWidth - 64) / photoWidth);
+    pose = { x: freeWidth / 2, y: bar.height + freeHeight / 2, r: 2, scale };
   } else if (guessedSpot !== undefined) {
-    // Se queda junto al nombre, sin taparlo.
-    const inward = guessedSpot.y < height / 2 ? 1 : -1;
-    const scale = Math.min(0.4, 96 / photoHeight);
+    // Se queda junto al nombre, sin tapar ninguno.
+    const scale = beside
+      ? Math.min(72 / photoHeight, 88 / photoWidth)
+      : Math.min(0.4, 96 / photoHeight, 130 / photoWidth);
+    const sideways = guessedSpot.x < width / 2 ? 1 : -1;
+    const halfHeight = (photoHeight * scale) / 2 + 10;
+    const rowsEdge =
+      guessedSpot.y < height / 2 ? hole.y + halfHeight : hole.y + hole.height - halfHeight;
     pose = {
-      x: guessedSpot.x + (guessedSpot.x < width / 2 ? 14 : -14),
-      y: guessedSpot.y + inward * (30 + (photoHeight * scale) / 2),
+      x:
+        guessedSpot.x +
+        sideways * (beside ? (guessedSpot.width + photoWidth * scale) / 2 + 12 : 14),
+      y: beside ? guessedSpot.y : rowsEdge,
       r: guessedIndex % 2 === 0 ? 9 : -7,
       scale,
     };
@@ -260,26 +306,28 @@ export function GameScreen({ game, round }: GameScreenProps) {
           {players.map((p, i) => {
             const spot = spots[i];
             const chosen = p.id === guessedId;
-            const label = p.id === myId ? "Mía" : p.name;
-            // Un nombre cortado no se puede votar con seguridad: mejor en dos líneas.
-            const long = label.length * 11 + 24 > (spot?.room ?? 0);
             return (
               <button
                 key={p.id}
                 type="button"
-                className={`seat ${long ? "seat-long" : ""} ${aim === i ? "seat-aimed" : ""} ${chosen ? "seat-chosen" : guessedId !== null ? "seat-passed" : ""}`}
-                style={{ left: spot?.x, top: spot?.y, width: spot?.room }}
+                className={`seat ${aim === i ? "seat-aimed" : ""} ${chosen ? "seat-chosen" : guessedId !== null ? "seat-passed" : ""}`}
+                style={{ left: spot?.x, top: spot?.y, width: spot?.width, height: spot?.height }}
                 disabled={!open}
                 aria-pressed={chosen}
                 onClick={() => vote(i)}
               >
-                {label}
+                <FitName name={p.id === myId ? "Mía" : p.name} />
               </button>
             );
           })}
           <p
             className="hint"
-            style={{ top: center.y + (guessed === undefined ? photoHeight / 2 + 14 : -11) }}
+            style={{
+              left: hole.x + hintInset,
+              width: hole.width - hintInset * 2,
+              top:
+                center.y + (guessed === undefined ? photoHeight / 2 + 14 + photoWidth * 0.02 : -11),
+            }}
             aria-live="polite"
           >
             {hint}
@@ -288,7 +336,7 @@ export function GameScreen({ game, round }: GameScreenProps) {
             width={photoWidth}
             height={photoHeight}
             pose={pose}
-            from={{ x: width / 2, y: -photoHeight, r: -25 }}
+            from={{ x: center.x, y: -photoHeight, r: -25 }}
             spring={spring}
             bodyRef={body}
             className={`print-live ${held ? "print-held" : ""}`}
@@ -381,7 +429,9 @@ function Votes({
           const own = isOwner && (guess === undefined || guess.correct);
           return (
             <tr key={p.id}>
-              <th scope="row">{nameOf(p.id)}</th>
+              <th scope="row">
+                <FitName name={nameOf(p.id)} lines={1} />
+              </th>
               {own || guess === undefined ? (
                 <td className="soft">
                   {own ? `${p.id === myId ? "Tu" : "Su"} ${noun}` : "No votó"}
@@ -392,10 +442,10 @@ function Votes({
                     <span className="hit">
                       <CheckIcon />
                       <span className="sr-only">Acierto: </span>
-                      <span>{nameOf(guess.guessedPlayerId)}</span>
+                      <FitName name={nameOf(guess.guessedPlayerId)} lines={1} />
                     </span>
                   ) : (
-                    nameOf(guess.guessedPlayerId)
+                    <FitName name={nameOf(guess.guessedPlayerId)} lines={1} />
                   )}
                 </td>
               )}

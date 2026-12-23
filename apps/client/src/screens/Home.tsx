@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
 import { ROUND_DURATION_MS } from "@snaproulette/shared";
@@ -11,6 +11,7 @@ import { Button, Logo, Sheet } from "../components/ui";
 import { SUGGEST_APP } from "../lib/app";
 import { useSize } from "../lib/useSize";
 import type { SnapGame } from "../lib/useSnapGame";
+import { useWide } from "../lib/useWide";
 
 const CODE_LENGTH = 5;
 
@@ -20,10 +21,13 @@ function codeFromUrl(): string {
   return (params.get("room") || params.get("code") || "").trim().toUpperCase().slice(0, 5);
 }
 
-/** Las copias que asoman por detrás de la hoja. */
+/** Las copias que asoman por detrás de la hoja; con sitio al lado, se ven enteras. */
 function Peeking() {
   const [{ width, height }, ref] = useSize();
-  const printWidth = Math.min(width * 0.46, height * 0.82, 230);
+  const wide = useWide();
+  const printWidth = wide
+    ? Math.min(width * 0.42, height * 0.56, 330)
+    : Math.min(width * 0.46, height * 0.82, 260);
   const printHeight = printWidth * 1.22;
   return (
     <div ref={ref} className="peeking" aria-hidden="true">
@@ -36,8 +40,8 @@ function Peeking() {
             from={{ x: width / 2, y: height + printHeight, r: 0 }}
             delay={i * 90}
             pose={{
-              x: width / 2 + (i - 1) * Math.min(width * 0.25, printWidth * 0.62),
-              y: height - printHeight * 0.36 + Math.abs(i - 1) * 16,
+              x: width / 2 + (i - 1) * Math.min(width * (wide ? 0.23 : 0.25), printWidth * 0.62),
+              y: (wide ? height / 2 : height - printHeight * 0.36) + Math.abs(i - 1) * 16,
               r: (i - 1) * 11 - 2,
             }}
           >
@@ -56,8 +60,15 @@ export function HomeScreen({ game }: { game: SnapGame }) {
   const [busy, setBusy] = useState<"create" | "join" | null>(null);
 
   const cleanName = name.trim().slice(0, 20);
-  const canAct = cleanName.length > 0 && game.connected && busy === null;
-  const canJoin = canAct && code.trim().length >= 4;
+  const canAct = game.connected && busy === null;
+  /** Lo que falta por escribir, dicho al pulsar en vez de apagar el botón sin explicar por qué. */
+  const [missing, setMissing] = useState<"name" | "code" | null>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const codeInput = useRef<HTMLInputElement>(null);
+  const ask = (what: "name" | "code") => {
+    setMissing(what);
+    (what === "name" ? nameInput : codeInput).current?.focus();
+  };
 
   useEffect(() => {
     if (game.room !== null) setBusy(null);
@@ -71,13 +82,16 @@ export function HomeScreen({ game }: { game: SnapGame }) {
 
   const create = () => {
     if (!canAct) return;
+    if (cleanName === "") return ask("name");
     game.setGuestName(cleanName);
     setBusy("create");
     game.createRoom(cleanName, { mode: "mixed", rounds: 10, roundDurationMs: ROUND_DURATION_MS });
   };
 
   const join = () => {
-    if (!canJoin) return;
+    if (!canAct) return;
+    if (cleanName === "") return ask("name");
+    if (code.trim().length < 4) return ask("code");
     game.setGuestName(cleanName);
     setBusy("join");
     game.joinRoom(code, cleanName);
@@ -103,13 +117,22 @@ export function HomeScreen({ game }: { game: SnapGame }) {
           <div className="field">
             <label htmlFor="guest-name">¿Cómo te llamas?</label>
             <input
+              ref={nameInput}
               id="guest-name"
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                setMissing(null);
+              }}
+              aria-invalid={missing === "name"}
+              aria-describedby="name-missing"
               maxLength={20}
               autoComplete="nickname"
               enterKeyHint="go"
             />
+            <p id="name-missing" className="missing" aria-live="polite">
+              {missing === "name" && "Escribe un nombre para que te reconozcan."}
+            </p>
           </div>
 
           {invited ? (
@@ -129,18 +152,27 @@ export function HomeScreen({ game }: { game: SnapGame }) {
               <div className="join field">
                 <label htmlFor="room-code">¿Ya tienes un código?</label>
                 <input
+                  ref={codeInput}
                   id="room-code"
                   value={code}
-                  onChange={(event) => setCode(event.target.value.toUpperCase())}
+                  onChange={(event) => {
+                    setCode(event.target.value.toUpperCase());
+                    setMissing(null);
+                  }}
+                  aria-invalid={missing === "code"}
+                  aria-describedby="code-missing"
                   maxLength={CODE_LENGTH + 1}
                   placeholder="Código"
                   autoCapitalize="characters"
                   autoComplete="off"
                   spellCheck={false}
                 />
-                <Button look="plain" onClick={join} disabled={!canJoin}>
+                <Button look="plain" onClick={join} disabled={!canAct}>
                   {busy === "join" ? "Entrando" : "Entrar"}
                 </Button>
+                <p id="code-missing" className="missing" aria-live="polite">
+                  {missing === "code" && "Escribe el código de 5 letras."}
+                </p>
               </div>
             </>
           )}
