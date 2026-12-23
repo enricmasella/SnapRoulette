@@ -1,5 +1,6 @@
 import { ErrorToast, Loading } from "./components/ui";
 import { useSnapGame } from "./lib/useSnapGame";
+import { useWakeLock } from "./lib/useWakeLock";
 import { GameScreen } from "./screens/Game";
 import { HomeScreen } from "./screens/Home";
 import { LobbyScreen } from "./screens/Lobby";
@@ -9,6 +10,7 @@ import { ResultsScreen } from "./screens/Results";
 export default function App() {
   const game = useSnapGame();
   const phase = game.room?.phase;
+  useWakeLock(phase === "pools" || phase === "playing");
   const waiting =
     (phase === undefined && game.restoring) || (phase === "playing" && game.round === null);
 

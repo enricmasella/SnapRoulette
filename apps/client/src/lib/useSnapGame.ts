@@ -47,10 +47,13 @@ interface Session {
   token: string;
 }
 
+/** El último sitio de este navegador: con él se vuelve a la sala tras cerrar la pestaña. */
+const SEAT_KEY = "snap.seat";
+
 /** `sessionStorage`: sobrevive a una recarga, pero cada pestaña es un jugador. */
-function loadSession(): Session | null {
+function readSession(storage: () => Storage, key: string): Session | null {
   try {
-    const parsed: unknown = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? "null");
+    const parsed: unknown = JSON.parse(storage().getItem(key) ?? "null");
     if (typeof parsed !== "object" || parsed === null) return null;
     if (!("code" in parsed && "playerId" in parsed && "token" in parsed)) return null;
     const { code, playerId, token } = parsed;
@@ -65,8 +68,13 @@ function loadSession(): Session | null {
 
 function saveSession(session: Session | null): void {
   try {
-    if (session === null) sessionStorage.removeItem(SESSION_KEY);
-    else sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    if (session === null) {
+      sessionStorage.removeItem(SESSION_KEY);
+      localStorage.removeItem(SEAT_KEY);
+      return;
+    }
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    localStorage.setItem(SEAT_KEY, JSON.stringify(session));
   } catch {
     // sin acceso a sessionStorage → solo se pierde la recuperación al recargar
   }
@@ -165,7 +173,9 @@ export function useSnapGame(): SnapGame {
 
   const [connected, setConnected] = useState(socket.connected);
   const sessionRef = useRef<Session | null | undefined>(undefined);
-  if (sessionRef.current === undefined) sessionRef.current = loadSession();
+  if (sessionRef.current === undefined) {
+    sessionRef.current = readSession(() => sessionStorage, SESSION_KEY);
+  }
   const [restoring, setRestoring] = useState(sessionRef.current !== null);
   /** El servidor ya nos reconoce en la sala con el socket actual. */
   const joinedRef = useRef(false);
@@ -369,7 +379,16 @@ export function useSnapGame(): SnapGame {
 
   const joinRoom = useCallback(
     (code: string, name: string) => {
-      const payload = { code: code.trim().toUpperCase(), name, avatar: AVATAR };
+      const wanted = code.trim().toUpperCase();
+      const seat = readSession(() => localStorage, SEAT_KEY);
+      const payload = {
+        code: wanted,
+        name,
+        avatar: AVATAR,
+        ...(seat?.code === wanted
+          ? { playerId: seat.playerId, token: seat.token, onlyIfAway: true }
+          : {}),
+      };
       socket.emit(EV.joinRoom, payload, (ack) => {
         if (!ack.ok) showError(ack.message);
       });

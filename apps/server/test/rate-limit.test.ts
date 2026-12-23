@@ -10,6 +10,7 @@ const LIMIT_CASES = [
   { action: "upload_item", limit: 120 },
   { action: "finish_pool", limit: 60 },
   { action: "connect", limit: 50 },
+  { action: "action", limit: 400 },
 ] as const;
 
 describe("SlidingWindowRateLimiter", () => {

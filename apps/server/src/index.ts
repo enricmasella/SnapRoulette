@@ -20,10 +20,17 @@ import { Server } from "socket.io";
 
 import { MediaStore } from "./media/store.js";
 import { RoomError, RoomManager } from "./room/room.js";
+import { SECURITY_HEADERS, isAllowedOrigin } from "./util/http-security.js";
 import { type RateLimitAction, rateLimiter } from "./util/rate-limit.js";
 
 const PORT = Number(process.env.PORT ?? 3001);
-const CORS_ORIGIN = process.env.CORS_ORIGIN ?? "*";
+/** Otros orígenes que pueden conectarse, además de la propia web. */
+const EXTRA_ORIGINS = (process.env.CORS_ORIGIN ?? "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter((origin) => origin !== "");
+/** 100 salas de 10, con margen para quien mira la portada. */
+const MAX_CONNECTIONS = 1_200;
 // Detrás de un proxy (Fly, Render, nginx) todas las conexiones llegan desde la
 // misma IP: sin esto, los límites por IP pasan a ser globales para todo el mundo.
 const TRUST_PROXY = process.env.TRUST_PROXY === "1";
@@ -81,7 +88,6 @@ function serveFile(
   res.writeHead(200, {
     "Cache-Control": cacheControl,
     "Content-Type": MIME_TYPES[extname(filePath).toLowerCase()] ?? "application/octet-stream",
-    "X-Content-Type-Options": "nosniff",
   });
   if (req.method === "HEAD") {
     res.end();
@@ -102,7 +108,10 @@ const MAX_SOCKET_BUFFER_BYTES = Math.ceil((MAX_UPLOAD_BYTES * 4) / 3) + 8_000_00
 
 const httpServer = createServer();
 const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
-  cors: { origin: CORS_ORIGIN },
+  allowRequest: (req, callback) => {
+    const ok = isAllowedOrigin(req, EXTRA_ORIGINS) && io.engine.clientsCount < MAX_CONNECTIONS;
+    callback(null, ok);
+  },
   maxHttpBufferSize: MAX_SOCKET_BUFFER_BYTES,
   // El pong espera detrás del archivo que se está subiendo: con los 20 s por
   // defecto, un vídeo por datos móviles cortaba la conexión a media subida.
@@ -155,7 +164,7 @@ function serveMedia(
   const total = stored.buffer.length;
   const headers: Record<string, string | number> = {
     "Content-Type": stored.contentType,
-    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
     "Accept-Ranges": "bytes",
     // Permite reutilizar la precarga; corto y privado porque son fotos ajenas.
     "Cache-Control": "private, max-age=600",
@@ -200,6 +209,7 @@ function serveMedia(
 
 /** Sirve los medios subidos por los jugadores. Cualquier otra ruta la gestiona socket.io. */
 httpServer.on("request", (req, res) => {
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
   const url = req.url ?? "";
   const requestPath = url.split("?", 1)[0] ?? "";
   if (requestPath === "/healthz") {
@@ -304,6 +314,11 @@ io.on("connection", (socket) => {
     return;
   }
   console.log(`[sock] ${socket.id} conectado`);
+  // Nadie llega a este ritmo jugando: es un programa insistiendo.
+  socket.use((_event, next) => {
+    if (rateLimiter.allow("action", socket.id)) next();
+    else socket.disconnect(true);
+  });
 
   socket.on("create_room", (payload) => {
     if (!allow(socket, "create_room")) {

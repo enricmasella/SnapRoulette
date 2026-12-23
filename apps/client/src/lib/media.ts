@@ -1,4 +1,4 @@
-import { MAX_UPLOAD_BYTES } from "@snaproulette/shared";
+import { MAX_UPLOAD_BYTES, stripVideoMetadata } from "@snaproulette/shared";
 import type { UploadedItem } from "@snaproulette/shared";
 
 /** Lado mayor de la foto que se sube: de sobra para verla en un móvil. */
@@ -96,6 +96,13 @@ async function photoToDataUrl(file: File): Promise<string> {
   return shrinkPhoto(blob);
 }
 
+/** El vídeo no se recodifica, pero sale del móvil sin ubicación ni otros metadatos. */
+async function videoToDataUrl(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  stripVideoMetadata(bytes);
+  return blobToDataUrl(new Blob([bytes], { type: file.type || "video/mp4" }));
+}
+
 function videoThumbnail(file: File): Promise<string | undefined> {
   return new Promise((resolve) => {
     const objectUrl = URL.createObjectURL(file);
@@ -136,7 +143,7 @@ export async function fileToUploadedItem(file: File): Promise<UploadedItem> {
     const thumbData = await videoThumbnail(file);
     item = {
       kind: "video",
-      data: await blobToDataUrl(file),
+      data: await videoToDataUrl(file),
       ...(thumbData !== undefined ? { thumbData } : {}),
     };
   } else {

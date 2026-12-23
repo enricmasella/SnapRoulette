@@ -5,6 +5,7 @@ import type {
   ServerToClientEvents,
   UploadedItem,
 } from "@snaproulette/shared";
+import { OWNER_BONUS } from "@snaproulette/shared";
 import type { Server, Socket } from "socket.io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -302,9 +303,19 @@ describe("RoomManager", () => {
     manager.leave(guest.id);
     expect(lastRoomState(events).players.find((p) => p.name === "Guest")?.connected).toBe(false);
 
-    // El invitado se reconecta con un socket nuevo y su mismo nombre
+    // Con el mismo nombre no basta: heredaría sus puntos y sus fotos.
+    expect(() => manager.joinRoom(createSocket(), { code, name: "Guest", avatar: "🐼" })).toThrow(
+      /ya ha empezado/,
+    );
+
+    // El invitado se reconecta con un socket nuevo y su token
     const newGuestSocket = createSocket();
-    manager.joinRoom(newGuestSocket, { code, name: "Guest", avatar: "🐼" });
+    manager.joinRoom(newGuestSocket, {
+      code,
+      name: "Guest",
+      avatar: "🐼",
+      ...credentialsOf(guest),
+    });
     const reconPlayer = lastRoomState(events).players.find((p) => p.name === "Guest");
     expect(reconPlayer?.connected).toBe(true);
   });
@@ -564,6 +575,57 @@ describe("RoomManager", () => {
     expect(state.config).toEqual(config);
     expect(state.players.map((p) => p.name)).toEqual(["Host", "Guest", "Late"]);
     expect(() => manager.setConfig(host, config)).toThrow(/ya ha empezado/);
+  });
+
+  it("no repite nombres y retira el sitio vacío de quien vuelve desde otro navegador", () => {
+    const { manager, guest, code, events } = createHarness();
+    const names = () => lastRoomState(events).players.map((p) => p.name);
+    manager.joinRoom(createSocket(), { code, name: "guest ", avatar: "🐼" });
+    expect(names()).toEqual(["Host", "Guest", "guest 2"]);
+    manager.leave(guest.id);
+    manager.joinRoom(createSocket(), { code, name: "Guest", avatar: "🐼" });
+    expect(names()).toEqual(["Host", "guest 2", "Guest"]);
+  });
+
+  it("no quita el sitio a otra pestaña del mismo navegador que sigue conectada", () => {
+    const { manager, guest, code, events } = createHarness();
+    const seat = { ...credentialsOf(guest), onlyIfAway: true };
+    manager.joinRoom(createSocket(), { code, name: "Guest", avatar: "🐼", ...seat });
+    expect(lastRoomState(events).players).toHaveLength(3);
+    manager.leave(guest.id);
+    manager.joinRoom(createSocket(), { code, name: "Guest", avatar: "🐼", ...seat });
+    expect(lastRoomState(events).players).toHaveLength(3);
+    expect(lastRoomState(events).players.every((p) => p.connected)).toBe(true);
+  });
+
+  it("el dueño no suma por votarse: solo su premio", () => {
+    const harness = createHarness();
+    const { manager, host, guest, events } = harness;
+    startPlaying(harness);
+    const ownerSocketId = events.filter((e) => e.event === "you_are_owner").at(-1)?.target;
+    const owner = ownerSocketId === host.id ? host : guest;
+    const ownerId = credentialsOf(owner).playerId;
+    manager.guess(owner, { roundIndex: 0, guessedPlayerId: ownerId });
+    vi.advanceTimersByTime(3_500);
+    const score = lastRoomState(events).players.find((p) => p.id === ownerId)?.score;
+    expect(score).toBe(OWNER_BONUS);
+  });
+
+  it("una sala no puede llenar el almacén de todas", () => {
+    const { manager, host, events } = createHarness(20);
+    manager.setConfig(host, { mode: "photos", rounds: 20, roundDurationMs: 3_000 });
+    manager.startPools(host);
+    expect(lastRoomState(events).poolSize).toBeGreaterThan(6);
+    const heavy = Buffer.alloc(19_000_000);
+    Buffer.from([0xff, 0xd8, 0xff]).copy(heavy);
+    const item: UploadedItem = {
+      kind: "photo",
+      data: `data:image/jpeg;base64,${heavy.toString("base64")}`,
+    };
+    for (let index = 0; index < 6; index += 1) manager.addPoolItem(host, { index, item });
+    expect(() => manager.addPoolItem(host, { index: 6, item })).toThrow(/habéis llenado la sala/);
+    // Reemplazar un archivo pequeño sigue siendo posible.
+    manager.addPoolItem(host, { index: 6, item: photoItem() });
   });
 
   it("la revancha guarda el sitio a quien se ha caído hace un momento", async () => {

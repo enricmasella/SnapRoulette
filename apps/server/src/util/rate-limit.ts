@@ -7,6 +7,8 @@ const RATE_LIMITS = {
   upload_item: 120,
   finish_pool: 60,
   connect: 50,
+  // Por conexión, no por IP: un grupo entero suele jugar desde la misma wifi.
+  action: 400,
 } as const;
 
 export type RateLimitAction = keyof typeof RATE_LIMITS;

@@ -67,6 +67,15 @@ export class MediaStore {
     return this.totalBytes;
   }
 
+  /** Lo que ocupan unos medios concretos, con sus miniaturas. */
+  bytesOf(ids: Iterable<string>): number {
+    let bytes = 0;
+    for (const id of ids) {
+      bytes += (this.items.get(id)?.buffer.length ?? 0) + (this.thumbs.get(id)?.buffer.length ?? 0);
+    }
+    return bytes;
+  }
+
   remove(id: string): void {
     const item = this.items.get(id);
     if (item !== undefined) {

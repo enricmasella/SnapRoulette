@@ -31,6 +31,9 @@ export const MAX_UPLOAD_BYTES = 20_000_000;
 /** Límite de tamaño total (bytes) para el almacén de medios en memoria. */
 export const MAX_MEDIA_STORE_BYTES = 200_000_000; // 200 MB
 
+/** Lo que puede ocupar una sola sala: si no, dos salas con vídeos dejan fuera a las demás. */
+export const MAX_ROOM_MEDIA_BYTES = 120_000_000; // 120 MB
+
 /** Tamaño del pool privado por jugador según rondas y número de jugadores. */
 export function poolSizeFor(rounds: number, players: number): number {
   return Math.max(3, Math.ceil(rounds / players) + 2);

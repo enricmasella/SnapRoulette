@@ -312,7 +312,7 @@ export function PoolReviewScreen({ game }: { game: SnapGame }) {
             </>
           )}
           {status !== "ready" && !busy && (
-            <p className="note">Se suben reducidas y sin la ubicación.</p>
+            <p className="note">Se suben sin la ubicación y se borran al cerrar la sala.</p>
           )}
         </footer>
       )}

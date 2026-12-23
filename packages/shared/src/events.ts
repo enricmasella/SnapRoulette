@@ -30,7 +30,7 @@ export const EV = {
 
 export const createRoomPayloadSchema = z.object({
   name: z.string().min(1).max(20),
-  avatar: z.string().min(1),
+  avatar: z.string().min(1).max(32),
   config: roomConfigSchema,
 });
 export type CreateRoomPayload = z.infer<typeof createRoomPayloadSchema>;
@@ -42,17 +42,19 @@ export const joinRoomPayloadSchema = z.object({
     .max(8)
     .transform((value) => value.trim().toUpperCase()),
   name: z.string().min(1).max(20),
-  avatar: z.string().min(1),
-  playerId: z.string().optional(),
+  avatar: z.string().min(1).max(32),
+  playerId: z.string().max(64).optional(),
   /** Secreto recibido en `your_id`: el id es público y no basta para reconectar. */
-  token: z.string().optional(),
+  token: z.string().max(64).optional(),
+  /** Recupera el sitio solo si está libre: otra pestaña puede estar jugando con él. */
+  onlyIfAway: z.boolean().optional(),
 });
 export type JoinRoomPayload = z.infer<typeof joinRoomPayloadSchema>;
 
 /** Respuesta a `join_room`: permite saber si una reconexión ha fallado. */
 export type JoinRoomAck = { ok: true } | { ok: false; message: string };
 
-export const kickPlayerPayloadSchema = z.object({ playerId: z.string().min(1) });
+export const kickPlayerPayloadSchema = z.object({ playerId: z.string().min(1).max(64) });
 export type KickPlayerPayload = z.infer<typeof kickPlayerPayloadSchema>;
 
 export const guessPayloadSchema = z.object({

@@ -81,10 +81,11 @@ La clave de firma no está en el repositorio. Sin ella no se puede actualizar un
 - **Comprobación real de archivos:** El servidor no se fía de la extensión que diga el navegador; mira los primeros bytes de cada archivo para confirmar que de verdad es una imagen o un vídeo válido.
 - **Subidas controladas:** Cada foto se sube por separado con confirmación (ACK) para no saturar el canal del socket con paquetes gigantes.
 - **Acceso a las fotos:** En Android y en el ordenador, con un navegador que tenga `showDirectoryPicker` (Chrome, Edge o Samsung Internet recientes), das permiso a la carpeta de la cámara y el juego la recuerda. En iPhone y en Firefox una web no puede pedir la galería entera: hay que marcar las fotos en el selector del sistema y el sorteo se hace entre esas.
-- **Fotos ligeras y sin ubicación:** El navegador reduce cada foto (1600 px como mucho) antes de subirla, y con eso desaparecen los metadatos, incluida la ubicación GPS. Los vídeos y los GIF se suben tal cual, con sus metadatos, y hasta 20 MB cada uno.
-- **Reconexión:** Si se te apaga la pantalla, se corta la red o recargas sin querer, vuelves solo a la partida. Tu sitio se guarda 3 minutos en el lobby y 1 minuto mientras se preparan las fotos. Si cerraste la pestaña, entra con el mismo nombre y el código.
+- **Fotos ligeras y sin ubicación:** El navegador reduce cada foto (1600 px como mucho) antes de subirla, y con eso desaparecen los metadatos, incluida la ubicación GPS. A los vídeos MP4 y MOV se les borran la ubicación y los demás metadatos en el propio móvil, y el servidor lo repite por si acaso. Los vídeos y los GIF no se reducen: hasta 20 MB cada uno y 120 MB por sala.
+- **Reconexión:** Si se te apaga la pantalla, se corta la red o recargas sin querer, vuelves solo a la partida. Tu sitio se guarda 3 minutos en el lobby y 1 minuto mientras se preparan las fotos. Si cerraste la pestaña, entra con el código desde el mismo navegador y recuperas tu sitio. El nombre no basta, para que nadie pueda quitárselo a otro.
 - **Nadie bloquea la partida:** El anfitrión puede expulsar a un jugador o empezar sin esperar a quien no ha terminado sus fotos. Si el que está parado es el anfitrión, a los 90 segundos puede empezar cualquiera que esté listo.
-- **Sin trampas:** El servidor no dice de quién es cada foto hasta que se revela.
+- **Sin trampas:** El servidor no dice de quién es cada foto hasta que se revela. Quien la puso se lleva 50 puntos, vote lo que vote.
+- **Protección:** Solo la propia web puede abrir una conexión desde un navegador, cada conexión tiene un ritmo máximo de mensajes y todas las respuestas llevan cabeceras de seguridad (CSP, HSTS y otras).
 
 ## Despliegue y producción
 
@@ -104,7 +105,7 @@ docker compose up --build
 ### Variables de entorno (opcionales)
 
 - `PORT`: puerto donde escucha el servidor (por defecto `3001`).
-- `CORS_ORIGIN`: dominios permitidos para Socket.IO (por defecto `*`).
+- `CORS_ORIGIN`: otros orígenes que pueden conectarse, separados por comas (por defecto, solo la propia web).
 - `TRUST_PROXY`: ponlo a `1` si tienes un proxy delante (Nginx, Cloudflare, etc.) para que el control de conexiones use la IP real del usuario.
 
 ## Créditos

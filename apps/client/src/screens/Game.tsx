@@ -284,9 +284,9 @@ export function GameScreen({ game, round }: GameScreenProps) {
   return (
     <main ref={tableRef} className={`table ${revealed ? "table-revealed" : ""}`}>
       <div ref={barRef} className="round-bar">
-        <p>
+        <h1>
           {isVideo ? "Vídeo" : "Foto"} {round.index + 1} de {round.total}
-        </p>
+        </h1>
         {!revealed && (
           <>
             <p role="timer">

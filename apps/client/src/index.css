@@ -156,12 +156,12 @@ h2 {
 }
 
 .lead {
-  color: color-mix(in srgb, var(--on-table) 80%, var(--table));
+  color: color-mix(in srgb, var(--on-table) 88%, var(--table));
 }
 
 .note {
   font-size: 15px;
-  color: color-mix(in srgb, var(--on-table) 80%, var(--table));
+  color: color-mix(in srgb, var(--on-table) 88%, var(--table));
 }
 
 .sheet .lead,
@@ -421,7 +421,7 @@ h2 {
 .players header p {
   font-size: 15px;
   font-variant-numeric: tabular-nums;
-  color: color-mix(in srgb, var(--on-table) 80%, var(--table));
+  color: color-mix(in srgb, var(--on-table) 88%, var(--table));
 }
 
 .labels {
@@ -658,6 +658,11 @@ h2 {
   font-size: 16px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
+}
+
+.round-bar h1 {
+  font: inherit;
+  letter-spacing: normal;
 }
 
 .round-bar [role="timer"] {

@@ -6,6 +6,7 @@ import {
   type GuessPayload,
   type JoinRoomPayload,
   type KickPlayerPayload,
+  MAX_ROOM_MEDIA_BYTES,
   MAX_UPLOAD_BYTES,
   type MediaItem,
   OWNER_BONUS,
@@ -18,6 +19,7 @@ import {
   type UploadItemPayload,
   type UploadedItem,
   poolSizeFor,
+  stripVideoMetadata,
 } from "@snaproulette/shared";
 import type { ClientToServerEvents, ServerToClientEvents } from "@snaproulette/shared";
 import type { Socket } from "socket.io";
@@ -112,6 +114,11 @@ function resetScore(player: ServerPlayer): void {
   player.turns = 0;
 }
 
+function sameName(a: string, b: string): boolean {
+  const clean = (name: string) => name.trim().toLocaleLowerCase("es");
+  return clean(a) === clean(b);
+}
+
 /** Conectado o aún dentro de su margen para volver. */
 function isPresent(player: ServerPlayer): boolean {
   return player.connected || player.expiryTimer !== null;
@@ -179,16 +186,13 @@ export class RoomManager {
     const room = this.rooms.get(input.code);
     if (room === undefined) throw new RoomError("Sala no encontrada");
 
-    // Reconexión: con el token se recupera el sitio aunque el servidor aún no
-    // haya visto caer el socket anterior; por nombre, solo si está desconectado.
-    const players = [...room.players.values()];
-    const existing =
-      players.find((p) => p.id === input.playerId && p.token === input.token) ??
-      players.find(
-        (p) => !p.connected && p.name.trim().toLowerCase() === input.name.trim().toLowerCase(),
-      );
-
-    if (existing !== undefined) {
+    // Reconexión: con el token se recupera el sitio aunque el servidor aún no haya
+    // visto caer el socket anterior. El nombre no basta: lo ve toda la sala, y con
+    // él cualquiera heredaría los puntos y las fotos sin enviar de otro.
+    const existing = [...room.players.values()].find(
+      (p) => p.id === input.playerId && p.token === input.token,
+    );
+    if (existing !== undefined && !(input.onlyIfAway === true && existing.connected)) {
       this.reconnect(room, existing, socket);
       return;
     }
@@ -198,13 +202,23 @@ export class RoomManager {
       throw new RoomError("La partida ya ha empezado. Podrás entrar cuando termine");
     }
 
-    if (players.filter(isPresent).length >= MAX_PLAYERS)
+    // Quien vuelve desde otro navegador no tiene su token: en el lobby no hay nada
+    // que heredar, así que se retira su sitio vacío en vez de dejarlo repetido.
+    if (room.phase === "lobby") {
+      for (const p of [...room.players.values()]) {
+        if (!p.connected && sameName(p.name, input.name)) this.removePlayer(room, p);
+      }
+    }
+
+    if ([...room.players.values()].filter(isPresent).length >= MAX_PLAYERS)
       throw new RoomError("La sala está llena (máximo 10)");
-    const player = this.makePlayer(socket, input.name, input.avatar, false);
+    const name = this.freeName(room, input.name);
+    const player = this.makePlayer(socket, name, input.avatar, false);
     room.players.set(player.id, player);
     this.socketRoom.set(socket.id, room.code);
     socket.join(room.code);
     socket.emit("your_id", { playerId: player.id, token: player.token });
+    this.promoteHost(room);
     this.broadcastState(room);
     if (room.phase === "results" && room.result !== null) socket.emit("game_result", room.result);
   }
@@ -385,11 +399,15 @@ export class RoomManager {
     if (room.roundGuesses.has(player.id)) throw new RoomError("Ya has votado en esta ronda");
     const now = Date.now();
     if (now > room.roundTargetTs) throw new RoomError("Tiempo agotado");
-    const points = scoreFor(
-      payload.guessedPlayerId === round.ownerId,
-      room.roundTargetTs - now,
-      room.config.roundDurationMs,
-    );
+    // El dueño sabe la respuesta: acertarla no le da más que su premio fijo.
+    const points =
+      player.id === round.ownerId
+        ? 0
+        : scoreFor(
+            payload.guessedPlayerId === round.ownerId,
+            room.roundTargetTs - now,
+            room.config.roundDurationMs,
+          );
     room.roundGuesses.set(player.id, { guessedId: payload.guessedPlayerId, points });
 
     this.closeRoundIfAllVoted(room);
@@ -584,6 +602,26 @@ export class RoomManager {
     };
   }
 
+  /** En una ronda se vota por nombre: dos iguales no se podrían distinguir. */
+  private freeName(room: Room, wanted: string): string {
+    const taken = [...room.players.values()].map((p) => p.name);
+    let name = wanted.trim() || "Jugador";
+    for (let n = 2; taken.some((other) => sameName(other, name)); n += 1) {
+      const suffix = ` ${n}`;
+      name = `${wanted.trim().slice(0, 20 - suffix.length)}${suffix}`;
+    }
+    return name;
+  }
+
+  /** Lo que ocupan ahora mismo las fotos y los vídeos de una sala. */
+  private roomBytes(room: Room): number {
+    return this.store.bytesOf(
+      [...room.players.values()].flatMap((p) =>
+        [...(p.pool ?? []), ...p.poolDraft].flatMap((item) => (item == null ? [] : [item.id])),
+      ),
+    );
+  }
+
   /** Valida el archivo (modo, magic bytes, tamaño) y lo guarda en el store. */
   private storeUploadedItem(room: Room, uploaded: UploadedItem): MediaItem {
     if (room.config.mode === "photos" && uploaded.kind !== "photo") {
@@ -616,9 +654,15 @@ export class RoomManager {
       throw new RoomError(`El archivo supera el límite de ${MAX_UPLOAD_BYTES} bytes`);
     }
 
+    if (isVideo) stripVideoMetadata(buffer);
+
     let thumb: Buffer | undefined;
     if (uploaded.thumbData !== undefined) {
-      thumb = decodeDataUrl(uploaded.thumbData).buffer;
+      const decoded = decodeDataUrl(uploaded.thumbData).buffer;
+      if (detectMediaType(decoded) === "jpeg") thumb = decoded;
+    }
+    if (this.roomBytes(room) + buffer.length + (thumb?.length ?? 0) > MAX_ROOM_MEDIA_BYTES) {
+      throw new RoomError("Entre todos habéis llenado la sala. Prueba con vídeos más cortos");
     }
     let stored: StoredMediaRef;
     try {

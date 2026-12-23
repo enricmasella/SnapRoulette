@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { MAX_MEDIA_STORE_BYTES } from "@snaproulette/shared";
+import { MAX_ROOM_MEDIA_BYTES } from "@snaproulette/shared";
 import type { GameMode, UploadedItem } from "@snaproulette/shared";
 
 import { type GalleryAccess, type GalleryFile, IN_APP, openGallery } from "./app";
@@ -102,7 +102,7 @@ const INITIAL_STATE: PhotoPoolState = {
 const MAX_LIBRARY_FILES = 5_000;
 const MAX_WALK_MS = 8_000;
 /** Parte de la memoria del servidor que puede ocupar una sala. */
-const ROOM_BYTES = MAX_MEDIA_STORE_BYTES * 0.8;
+const ROOM_BYTES = MAX_ROOM_MEDIA_BYTES * 0.9;
 
 function canPickFolder(): boolean {
   if (typeof window.showDirectoryPicker !== "function") return false;
