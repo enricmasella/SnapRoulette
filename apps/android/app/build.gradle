@@ -13,8 +13,8 @@ android {
         applicationId = "dev.nk.snaproulette"
         minSdk = 28 // ImageDecoder, que abre HEIC y endereza las fotos
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         // Otra dirección para probar: ./gradlew assembleDebug -PserverUrl=http://10.0.2.2:3001
         def server = findProperty("serverUrl") ?: "https://snaproulette-production.up.railway.app"
         buildConfigField "String", "SERVER", "\"${server}\""

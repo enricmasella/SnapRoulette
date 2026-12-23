@@ -7,7 +7,7 @@ import coffee from "../assets/cafe.jpg";
 import rocket from "../assets/cohete.jpg";
 import cat from "../assets/gato.jpg";
 import { Print } from "../components/Print";
-import { Button, Envelope, Logo } from "../components/ui";
+import { Button, Logo, Sheet } from "../components/ui";
 import { SUGGEST_APP } from "../lib/app";
 import { useSize } from "../lib/useSize";
 import type { SnapGame } from "../lib/useSnapGame";
@@ -20,7 +20,7 @@ function codeFromUrl(): string {
   return (params.get("room") || params.get("code") || "").trim().toUpperCase().slice(0, 5);
 }
 
-/** Las copias que asoman por detrás del sobre. */
+/** Las copias que asoman por detrás de la hoja. */
 function Peeking() {
   const [{ width, height }, ref] = useSize();
   const printWidth = Math.min(width * 0.46, height * 0.82, 230);
@@ -38,7 +38,7 @@ function Peeking() {
             pose={{
               x: width / 2 + (i - 1) * Math.min(width * 0.25, printWidth * 0.62),
               y: height - printHeight * 0.36 + Math.abs(i - 1) * 16,
-              r: (i - 1) * 12 - 2,
+              r: (i - 1) * 11 - 2,
             }}
           >
             <img src={src} alt="" draggable={false} />
@@ -92,51 +92,42 @@ export function HomeScreen({ game }: { game: SnapGame }) {
   return (
     <main className="screen home">
       <Peeking />
-      <Envelope>
+      <Sheet>
         <form onSubmit={onSubmit}>
           <Logo />
-          <p className="envelope-lead">
+          <p className="lead">
             {invited
-              ? "Te esperan en la sala. Trae fotos: hay que acertar de quién es cada una."
-              : "Juntad vuestras fotos y acertad de quién es cada una."}
+              ? "Te están esperando. Mezclad vuestras fotos y adivinad de quién es cada una."
+              : "Mezclad vuestras fotos y adivinad de quién es cada una."}
           </p>
-          <div className="ticket">
-            <label>
-              <span>Tu nombre</span>
-              <input
-                id="guest-name"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                maxLength={20}
-                placeholder="Escríbelo aquí"
-                autoComplete="nickname"
-                enterKeyHint="go"
-              />
-            </label>
-            {invited && (
-              <p className="ticket-code">
-                <span>Sala</span>
-                <b>{code}</b>
-              </p>
-            )}
+          <div className="field">
+            <label htmlFor="guest-name">¿Cómo te llamas?</label>
+            <input
+              id="guest-name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              maxLength={20}
+              autoComplete="nickname"
+              enterKeyHint="go"
+            />
           </div>
 
           {invited ? (
             <>
-              <Button look="sun" type="submit" disabled={!canAct}>
-                {busy === "join" ? "Entrando" : "Entrar en la sala"}
+              <Button type="submit" disabled={!canAct}>
+                {busy === "join" ? "Entrando" : `Entrar en ${code}`}
               </Button>
               <Button look="plain" onClick={() => setInvited(false)} disabled={busy !== null}>
-                Mejor creo la mía
+                Prefiero crear la mía
               </Button>
             </>
           ) : (
             <>
-              <Button look="sun" onClick={create} disabled={!canAct}>
-                {busy === "create" ? "Creando la sala" : "Crear una sala"}
+              <Button onClick={create} disabled={!canAct}>
+                {busy === "create" ? "Creando sala" : "Crear sala"}
               </Button>
-              <div className="join">
-                <label htmlFor="room-code">¿Ya hay sala?</label>
+              <div className="join field">
+                <label htmlFor="room-code">¿Ya tienes un código?</label>
                 <input
                   id="room-code"
                   value={code}
@@ -154,13 +145,14 @@ export function HomeScreen({ game }: { game: SnapGame }) {
             </>
           )}
           {!game.connected && (
-            <output className="envelope-note">Despertando el servidor, tarda unos segundos.</output>
+            <output className="note">Despertando el servidor. Tarda unos segundos.</output>
           )}
         </form>
-      </Envelope>
+      </Sheet>
       {SUGGEST_APP && (
-        <p className="get-app">
-          En Android, <a href="/SnapRoulette.apk">la app</a> saca las fotos de tu galería ella sola.
+        <p className="note get-app">
+          <a href="/SnapRoulette.apk">Bájate la app para Android</a> y las fotos salen solas de tu
+          galería.
         </p>
       )}
     </main>

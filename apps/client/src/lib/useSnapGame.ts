@@ -86,9 +86,9 @@ function sendWithAck<T extends { ok: boolean }>(
       socket.off("disconnect", onDrop);
       resolve(result);
     };
-    const onDrop = () => finish({ ok: false, dropped: true, message: "Se cortó la conexión" });
+    const onDrop = () => finish({ ok: false, dropped: true, message: "Conexión interrumpida" });
     const timer = window.setTimeout(
-      () => finish({ ok: false, message: "La subida tardó demasiado. Inténtalo de nuevo." }),
+      () => finish({ ok: false, message: "El envío ha tardado demasiado. Inténtalo de nuevo." }),
       ACK_TIMEOUT_MS,
     );
     socket.on("disconnect", onDrop);
@@ -234,7 +234,7 @@ export function useSnapGame(): SnapGame {
         (ack) => {
           if (ack.ok || sessionRef.current !== session) return;
           resetRoom();
-          showError(`No se pudo volver a la sala: ${ack.message}`);
+          showError(`No se ha podido volver a la sala. ${ack.message}`);
         },
       );
     };
@@ -305,7 +305,7 @@ export function useSnapGame(): SnapGame {
     const onGameResult = (payload: GameResultPayload) => setResult(payload);
     const onKicked = () => {
       resetRoom();
-      showError("El anfitrión te ha sacado de la sala");
+      showError("Te han echado de la sala");
     };
     const onError = (payload: { message: string }) => {
       showError(payload.message);
@@ -406,7 +406,7 @@ export function useSnapGame(): SnapGame {
           const deadline = Date.now() + REJOIN_TIMEOUT_MS;
           while (!joinedRef.current && Date.now() < deadline && !stale()) await sleep(250);
           if (stale() || !joinedRef.current) {
-            return { ok: false, message: "Sin conexión: no se pudo completar la subida" };
+            return { ok: false, message: "Sin conexión. No se ha podido completar el envío" };
           }
           const result = await sendWithAck<T>(socket, emit);
           if (!("dropped" in result) || attempt >= UPLOAD_ATTEMPTS) return result;

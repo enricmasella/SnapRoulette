@@ -307,7 +307,7 @@ io.on("connection", (socket) => {
 
   socket.on("create_room", (payload) => {
     if (!allow(socket, "create_room")) {
-      return fail(socket, new RoomError("Demasiadas solicitudes, espera un momento"));
+      return fail(socket, new RoomError("Demasiadas solicitudes. Espera un momento"));
     }
     const parsed = createRoomPayloadSchema.safeParse(payload);
     if (!parsed.success) return fail(socket, new RoomError("Datos de sala inválidos"));
@@ -330,7 +330,7 @@ io.on("connection", (socket) => {
       ack({ ok: false, message: error instanceof RoomError ? error.message : "Error inesperado" });
     };
     if (!allow(socket, "join_room")) {
-      return reject(new RoomError("Demasiadas solicitudes, espera un momento"));
+      return reject(new RoomError("Demasiadas solicitudes. Espera un momento"));
     }
     const parsed = joinRoomPayloadSchema.safeParse(payload);
     if (!parsed.success) return reject(new RoomError("Datos de sala inválidos"));
@@ -385,7 +385,7 @@ io.on("connection", (socket) => {
   socket.on("upload_item", (payload, rawAck) => {
     const ack = asAck(rawAck);
     if (!allow(socket, "upload_item")) {
-      ack?.({ ok: false, message: "Demasiadas solicitudes, espera un momento" });
+      ack?.({ ok: false, message: "Demasiadas solicitudes. Espera un momento" });
       return;
     }
     const parsed = uploadItemPayloadSchema.safeParse(payload);
@@ -407,7 +407,7 @@ io.on("connection", (socket) => {
   socket.on("finish_pool", (rawAck) => {
     const ack = asAck(rawAck);
     if (!allow(socket, "finish_pool")) {
-      ack?.({ ok: false, message: "Demasiadas solicitudes, espera un momento" });
+      ack?.({ ok: false, message: "Demasiadas solicitudes. Espera un momento" });
       return;
     }
     try {
@@ -432,7 +432,7 @@ io.on("connection", (socket) => {
 
   socket.on("guess", (payload) => {
     const parsed = guessPayloadSchema.safeParse(payload);
-    if (!parsed.success) return fail(socket, new RoomError("Datos de adivinanza inválidos"));
+    if (!parsed.success) return fail(socket, new RoomError("Datos del voto inválidos"));
     try {
       rooms.guess(socket, parsed.data);
     } catch (error) {

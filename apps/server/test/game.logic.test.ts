@@ -5,6 +5,7 @@ import {
   type RoundItem,
   SPEED_MAX_BONUS,
   buildRounds,
+  championsOf,
   scoreFor,
 } from "../src/game/logic.js";
 
@@ -95,5 +96,20 @@ describe("scoreFor", () => {
 
   it("usa la duración pasada para el bonus", () => {
     expect(scoreFor(true, 2_500, 10_000)).toBe(125);
+  });
+});
+
+describe("championsOf", () => {
+  const players = (...scores: number[]) =>
+    scores.map((score, i) => ({ playerId: `p${i + 1}`, score }));
+
+  it("ganan todos los que empatan arriba", () => {
+    expect(championsOf(players(300, 300, 150))).toEqual(["p1", "p2"]);
+    expect(championsOf(players(300, 299))).toEqual(["p1"]);
+  });
+
+  it("sin puntos no hay ganador", () => {
+    expect(championsOf(players(0, 0))).toEqual([]);
+    expect(championsOf([])).toEqual([]);
   });
 });

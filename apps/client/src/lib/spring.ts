@@ -80,8 +80,8 @@ export class Body {
     const { style } = this.element;
     style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%) rotate(${r}deg) scale(${scale + lift * 0.06})`;
     // La luz viene de arriba a la izquierda: al levantarla, la sombra se aleja.
-    style.setProperty("--shadow-x", `${7 + lift * 20}px`);
-    style.setProperty("--shadow-y", `${9 + lift * 28}px`);
+    style.setProperty("--shadow-x", `${4 + lift * 16}px`);
+    style.setProperty("--shadow-y", `${6 + lift * 22}px`);
   }
 }
 

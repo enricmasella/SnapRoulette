@@ -105,14 +105,14 @@ public final class MainActivity extends Activity {
         int gap = Math.round(20 * getResources().getDisplayMetrics().density);
         noticeText = new TextView(this);
         noticeText.setTextSize(19);
-        noticeText.setTextColor(getColor(R.color.ink));
+        noticeText.setTextColor(getColor(R.color.on_table));
         noticeText.setGravity(Gravity.CENTER);
         retry = new Button(this);
         retry.setText(R.string.retry);
         retry.setAllCaps(false);
         retry.setTextSize(18);
-        retry.setTextColor(getColor(R.color.paper));
-        retry.setBackgroundColor(getColor(R.color.ink));
+        retry.setTextColor(getColor(R.color.on_action));
+        retry.setBackgroundColor(getColor(R.color.action));
         retry.setPadding(gap, gap / 2, gap, gap / 2);
         retry.setOnClickListener(view -> openWeb(SERVER.toString()));
         notice = new LinearLayout(this);

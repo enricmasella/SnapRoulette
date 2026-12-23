@@ -5,8 +5,10 @@ import { OWNER_BONUS, computeVideoPlaybackRate } from "@snaproulette/shared";
 import type { Player, RoundRevealPayload } from "@snaproulette/shared";
 
 import { Print } from "../components/Print";
+import { CheckIcon } from "../components/ui";
 import { type Body, HELD, type Pose, REST } from "../lib/spring";
 import { useNow } from "../lib/useNow";
+import { useRevealTable } from "../lib/useRevealTable";
 import { useSize } from "../lib/useSize";
 import type { CurrentRound, SnapGame } from "../lib/useSnapGame";
 
@@ -25,26 +27,32 @@ interface Spot {
 const ROW_HEIGHT = 50;
 const PER_ROW = 3;
 const THROW_SPRING = { stiffness: 90, damping: 15 };
-const RESTING_TILT = -2.5;
+const MAX_SEAT_WIDTH = 190;
 
 /** Reparte los nombres por los bordes de arriba y de abajo: vale de 2 a 10. */
-function seats(count: number, width: number, height: number): { spots: Spot[]; rows: number[] } {
+function seats(
+  count: number,
+  width: number,
+  height: number,
+  start: number,
+): { spots: Spot[]; rows: number[] } {
   const spots: Spot[] = [];
   const top = Math.ceil(count / 2);
   const rows = [top, count - top].map((side, edge) => {
     const lines = Math.ceil(side / PER_ROW);
     const perLine = Math.ceil(side / Math.max(1, lines));
+    const column = Math.min((width - 20) / perLine, MAX_SEAT_WIDTH);
     for (let i = 0; i < side; i += 1) {
       const line = Math.floor(i / perLine);
       const inLine = Math.min(perLine, side - line * perLine);
-      const fromTop = ROW_HEIGHT * (line + 0.5) + 14;
+      const fromTop = ROW_HEIGHT * (line + 0.5);
       spots.push({
-        x: (width * ((i % perLine) + 0.5)) / inLine,
-        y: edge === 0 ? fromTop : height - ROW_HEIGHT * (lines - 1 - line + 0.5) - 14,
-        room: width / inLine - 6,
+        x: width / 2 + ((i % perLine) - (inLine - 1) / 2) * column,
+        y: edge === 0 ? start + fromTop : height - ROW_HEIGHT * (lines - 1 - line + 0.5) - 14,
+        room: column - 8,
       });
     }
-    return lines * ROW_HEIGHT + 14;
+    return lines * ROW_HEIGHT + (edge === 0 ? start : 14);
   });
   return { spots, rows };
 }
@@ -70,6 +78,8 @@ export function GameScreen({ game, round }: GameScreenProps) {
   const now = useNow(200);
   const [table, tableRef] = useSize();
   const [verdict, verdictRef] = useSize();
+  const [bar, barRef] = useSize();
+  const [timeLeft] = useState(() => Math.max(0, round.targetTs - Date.now()));
   const [guessedId, setGuessedId] = useState<string | null>(null);
   const [aim, setAim] = useState<number | null>(null);
   const [held, setHeld] = useState(false);
@@ -98,11 +108,13 @@ export function GameScreen({ game, round }: GameScreenProps) {
     setAim(null);
   }, [revealed]);
 
+  useRevealTable(revealed);
+
   if (room === null || myId === null) return null;
 
   const { players } = room;
   const { width, height } = table;
-  const { spots, rows } = seats(players.length, width, height);
+  const { spots, rows } = seats(players.length, width, height, bar.height + 10);
   const remaining = Math.max(0, Math.ceil((round.targetTs - now) / 1000));
   const timeUp = now >= round.targetTs;
   const open = !timeUp && !revealed && guessedId === null;
@@ -110,19 +122,19 @@ export function GameScreen({ game, round }: GameScreenProps) {
   // La foto ocupa el hueco entre los nombres sin deformarse, con sitio para la pista.
   const [topRows = 0, bottomRows = 0] = rows;
   const free = Math.max(120, height - topRows - bottomRows - 64);
-  const maxWidth = Math.min(width * 0.68, 460);
+  const maxWidth = Math.min(width * 0.84, 520);
   const photoWidth = Math.min(maxWidth, free * ratio);
   const photoHeight = photoWidth / ratio;
   const center = { x: width / 2, y: topRows + 10 + free / 2 };
 
   const guessedIndex = players.findIndex((p) => p.id === guessedId);
   const guessedSpot = spots[guessedIndex];
-  let pose: Pose = { ...center, r: RESTING_TILT };
+  let pose: Pose = { ...center, r: -2 };
   let spring = REST;
   if (revealed) {
-    const area = Math.max(110, height - verdict.height - 16);
-    const scale = Math.min(1, (area - 30) / photoHeight);
-    pose = { x: width / 2, y: area / 2 + 6, r: 2, scale };
+    const area = Math.max(110, height - verdict.height - bar.height);
+    const scale = Math.min(1, (area - 28) / photoHeight);
+    pose = { x: width / 2, y: bar.height + area / 2, r: 2, scale };
   } else if (guessedSpot !== undefined) {
     // Se queda junto al nombre, sin taparlo.
     const inward = guessedSpot.y < height / 2 ? 1 : -1;
@@ -130,7 +142,7 @@ export function GameScreen({ game, round }: GameScreenProps) {
     pose = {
       x: guessedSpot.x + (guessedSpot.x < width / 2 ? 14 : -14),
       y: guessedSpot.y + inward * (30 + (photoHeight * scale) / 2),
-      r: guessedIndex % 2 === 0 ? 14 : -11,
+      r: guessedIndex % 2 === 0 ? 9 : -7,
       scale,
     };
     spring = THROW_SPRING;
@@ -175,8 +187,8 @@ export function GameScreen({ game, round }: GameScreenProps) {
     const x = hand.x - hand.offsetX;
     const y = hand.y - hand.offsetY;
     // Cuelga del dedo: el papel se inclina hacia donde se arrastra.
-    const swing = hand.vx * 0.018 * (hand.offsetY > 0 ? -1 : 1);
-    body.current?.moveTo({ x, y, r: Math.max(-24, Math.min(24, swing)), lift: 1 }, HELD);
+    const swing = hand.vx * 0.015 * (hand.offsetY > 0 ? -1 : 1);
+    body.current?.moveTo({ x, y, r: Math.max(-20, Math.min(20, swing)), lift: 1 }, HELD);
     setAim(aimedAt(spots, center, x - center.x + hand.vx * 0.12, y - center.y + hand.vy * 0.12));
   };
 
@@ -209,19 +221,39 @@ export function GameScreen({ game, round }: GameScreenProps) {
   };
 
   const guessed = players[guessedIndex];
-  let hint = `Foto ${round.index + 1} de ${round.total}`;
+  const isVideo = round.item.kind === "video";
+  let hint = isVideo ? "¿De quién es este vídeo?" : "¿De quién es esta foto?";
   if (guessed !== undefined) {
     hint = guessed.id === myId ? "Dices que es tuya" : `Dices que es de ${guessed.name}`;
-  } else if (timeUp) hint = "Se acabó el tiempo";
-  else if (round.isOwner) hint = "Es tuya: vota por ti, o despista";
+  } else if (timeUp) hint = "¡Tiempo!";
+  else if (round.isOwner) hint = "Es tuya. Disimula y vota a quien quieras";
   else if (round.index === 0) hint = "Lánzala a su dueño o toca un nombre";
+
+  const mine = reveal?.guesses.find((g) => g.playerId === myId);
+  let outcome = "No has votado";
+  if (reveal?.ownerId === myId) outcome = `Te llevas ${OWNER_BONUS} puntos por ponerla`;
+  else if (mine?.correct) outcome = `Has acertado: ${mine.points} puntos`;
+  else if (mine !== undefined) outcome = "Esta vez no";
 
   return (
     <main ref={tableRef} className={`table ${revealed ? "table-revealed" : ""}`}>
-      <p className="countdown" role="timer">
-        <span className="sr-only">Quedan </span>
-        {remaining}
-      </p>
+      <div ref={barRef} className="round-bar">
+        <p>
+          {isVideo ? "Vídeo" : "Foto"} {round.index + 1} de {round.total}
+        </p>
+        {!revealed && (
+          <>
+            <p role="timer">
+              <span className="sr-only">Quedan </span>
+              {remaining}
+              <span className="sr-only"> segundos</span>
+            </p>
+            <span className="round-time" aria-hidden="true">
+              <i style={{ animationDuration: `${timeLeft}ms` }} />
+            </span>
+          </>
+        )}
+      </div>
 
       {width > 0 && (
         <>
@@ -230,13 +262,13 @@ export function GameScreen({ game, round }: GameScreenProps) {
             const chosen = p.id === guessedId;
             const label = p.id === myId ? "Mía" : p.name;
             // Un nombre cortado no se puede votar con seguridad: mejor en dos líneas.
-            const long = label.length * 12.5 + 20 > (spot?.room ?? 0);
+            const long = label.length * 11 + 24 > (spot?.room ?? 0);
             return (
               <button
                 key={p.id}
                 type="button"
-                className={`seat ${long ? "seat-long" : ""} ${aim === i ? "seat-aimed" : ""} ${chosen ? "seat-chosen" : ""}`}
-                style={{ left: spot?.x, top: spot?.y, maxWidth: spot?.room }}
+                className={`seat ${long ? "seat-long" : ""} ${aim === i ? "seat-aimed" : ""} ${chosen ? "seat-chosen" : guessedId !== null ? "seat-passed" : ""}`}
+                style={{ left: spot?.x, top: spot?.y, width: spot?.room }}
                 disabled={!open}
                 aria-pressed={chosen}
                 onClick={() => vote(i)}
@@ -245,14 +277,18 @@ export function GameScreen({ game, round }: GameScreenProps) {
               </button>
             );
           })}
-          <p className="hint" style={{ top: center.y + photoHeight / 2 + 20 }} aria-live="polite">
+          <p
+            className="hint"
+            style={{ top: center.y + (guessed === undefined ? photoHeight / 2 + 14 : -11) }}
+            aria-live="polite"
+          >
             {hint}
           </p>
           <Print
             width={photoWidth}
             height={photoHeight}
             pose={pose}
-            from={{ x: width / 2, y: -photoHeight, r: -30 }}
+            from={{ x: width / 2, y: -photoHeight, r: -25 }}
             spring={spring}
             bodyRef={body}
             className={`print-live ${held ? "print-held" : ""}`}
@@ -266,7 +302,7 @@ export function GameScreen({ game, round }: GameScreenProps) {
               onPointerCancel={release}
             />
             {broken ? (
-              <p className="print-broken">Esta no se ha podido abrir</p>
+              <p className="print-broken">No se ha podido abrir el archivo</p>
             ) : round.item.kind === "video" ? (
               <video
                 src={round.item.url}
@@ -293,47 +329,84 @@ export function GameScreen({ game, round }: GameScreenProps) {
       )}
 
       {reveal !== null && (
-        <section ref={verdictRef} className="verdict" aria-live="polite">
-          <h2>{reveal.ownerId === myId ? "Era tuya" : `Era de ${reveal.ownerName}`}</h2>
-          <Verdicts reveal={reveal} players={players} myId={myId} />
+        <section ref={verdictRef} className="sheet verdict" aria-live="polite">
+          <h2>{reveal.ownerId === myId ? "¡Era tuya!" : `¡Era de ${reveal.ownerName}!`}</h2>
+          <p>{outcome}</p>
+          <Votes reveal={reveal} noun={isVideo ? "vídeo" : "foto"} players={players} myId={myId} />
         </section>
       )}
     </main>
   );
 }
 
-function Verdicts({
+/** Qué ha votado cada uno, lo que suma en esta ronda y cómo va la partida. */
+function Votes({
   reveal,
+  noun,
   players,
   myId,
 }: {
   reveal: RoundRevealPayload;
+  noun: string;
   players: Player[];
   myId: string;
 }) {
   const nameOf = (id: string) => {
-    if (id === myId) return "tú";
-    return players.find((p) => p.id === id)?.name ?? "alguien que ya no está";
+    if (id === myId) return "Tú";
+    return players.find((p) => p.id === id)?.name ?? "Alguien que ya no está";
   };
+  const totals = new Map(reveal.scores.map((s) => [s.playerId, s.score]));
+  const totalOf = (p: Player) => totals.get(p.id) ?? p.score;
+  const ranked = [...players].sort((a, b) => totalOf(b) - totalOf(a));
   return (
-    <ul className={players.length > 6 ? "verdicts-tight" : ""}>
-      {players.map((p) => {
-        const guess = reveal.guesses.find((g) => g.playerId === p.id);
-        const isOwner = p.id === reveal.ownerId;
-        const points = (guess?.points ?? 0) + (isOwner && p.connected ? OWNER_BONUS : 0);
-        let said = "no votó";
-        if (isOwner) said = guess === undefined || guess.correct ? "su foto" : "quiso despistar";
-        else if (guess?.correct) said = "lo sabía";
-        else if (guess?.guessedPlayerId === p.id) said = "dijo que suya";
-        else if (guess !== undefined) said = `dijo ${nameOf(guess.guessedPlayerId)}`;
-        return (
-          <li key={p.id} className={points > 0 ? "" : "verdict-miss"}>
-            <b>{p.id === myId ? "Tú" : p.name}</b>
-            <span>{said}</span>
-            <i>{points > 0 ? `+${points}` : ""}</i>
-          </li>
-        );
-      })}
-    </ul>
+    <table className={`scores ${players.length > 6 ? "scores-tight" : ""}`}>
+      <thead>
+        <tr>
+          <th scope="col">Quién</th>
+          <th scope="col">Dijo</th>
+          <th className="number" scope="col">
+            Gana
+          </th>
+          <th className="number" scope="col">
+            Total
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {ranked.map((p) => {
+          const guess = reveal.guesses.find((g) => g.playerId === p.id);
+          const isOwner = p.id === reveal.ownerId;
+          const points = (guess?.points ?? 0) + (isOwner && p.connected ? OWNER_BONUS : 0);
+          // El voto del dueño a sí mismo no es un acierto.
+          const own = isOwner && (guess === undefined || guess.correct);
+          return (
+            <tr key={p.id}>
+              <th scope="row">{nameOf(p.id)}</th>
+              {own || guess === undefined ? (
+                <td className="soft">
+                  {own ? `${p.id === myId ? "Tu" : "Su"} ${noun}` : "No votó"}
+                </td>
+              ) : (
+                <td>
+                  {guess.correct ? (
+                    <span className="hit">
+                      <CheckIcon />
+                      <span className="sr-only">Acierto: </span>
+                      <span>{nameOf(guess.guessedPlayerId)}</span>
+                    </span>
+                  ) : (
+                    nameOf(guess.guessedPlayerId)
+                  )}
+                </td>
+              )}
+              <td className={`number ${points > 0 ? "" : "soft"}`}>
+                {points > 0 ? `+${points}` : "0"}
+              </td>
+              <td className="number total">{totalOf(p)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }

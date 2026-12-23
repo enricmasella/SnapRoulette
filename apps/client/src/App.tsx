@@ -17,7 +17,7 @@ export default function App() {
       {phase === undefined && !game.restoring && <HomeScreen game={game} />}
       {waiting && (
         <main className="screen screen-center">
-          <Loading>Un momento</Loading>
+          <Loading>Un segundo</Loading>
         </main>
       )}
       {phase === "lobby" && <LobbyScreen game={game} />}
@@ -30,7 +30,7 @@ export default function App() {
       {game.error !== null && <ErrorToast message={game.error} onClose={game.clearError} />}
       {game.room !== null && !game.connected && (
         <div className="offline">
-          <Loading>Se ha cortado la conexión, volviendo a entrar</Loading>
+          <Loading>Se ha cortado la conexión. Volviendo a entrar</Loading>
         </div>
       )}
     </>

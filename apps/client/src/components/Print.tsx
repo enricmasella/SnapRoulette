@@ -25,7 +25,7 @@ function assign(ref: Ref<Body> | undefined, body: Body | null): void {
   else if (ref !== undefined && ref !== null) ref.current = body;
 }
 
-/** Una copia en papel: marco blanco y sombra dura. Sin contenido, está del revés. */
+/** Una copia en papel: marco blanco y sombra corta. Sin contenido, está del revés. */
 export function Print(props: PrintProps) {
   const { width, height, pose, from, delay = 0, spring, bodyRef, className = "", children } = props;
   const element = useRef<HTMLDivElement>(null);

@@ -4,7 +4,7 @@ import type { RoomConfig } from "@snaproulette/shared";
 
 import { PlayerLabel } from "../components/PlayerLabel";
 import { ModePicker, RangeField, describeConfig } from "../components/RoomConfigFields";
-import { Button, Envelope } from "../components/ui";
+import { Button, Sheet } from "../components/ui";
 import { IN_APP, shareFromApp } from "../lib/app";
 import type { SnapGame } from "../lib/useSnapGame";
 
@@ -53,8 +53,8 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
   };
 
   const invite = async () => {
-    const text = `Entra en mi sala de SnapRoulette, código ${room.code}`;
-    if (IN_APP) return shareFromApp(`${text}: ${url}`);
+    const text = `¿Juegas a SnapRoulette? El código de la sala es ${room.code}`;
+    if (IN_APP) return shareFromApp(`${text}\n${url}`);
     if (typeof navigator.share !== "function") return copyLink();
     try {
       await navigator.share({
@@ -72,16 +72,19 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
   return (
     <main className="screen lobby">
       <section className="room-code">
-        <p>Entrad con este código</p>
+        <p>Pasa este código</p>
         <h1 aria-label={`Código de sala ${room.code.split("").join(" ")}`}>{room.code}</h1>
-        <Button onClick={invite}>{copied ? "Enlace copiado" : "Invitar"}</Button>
+        <Button onClick={invite}>{copied ? "Enlace copiado" : "Invitar a tu gente"}</Button>
       </section>
 
       <section className="players">
-        <h2>
-          {room.players.length} de {MAX_PLAYERS} en la mesa
-        </h2>
-        <ul>
+        <header>
+          <h2>¿Quién juega?</h2>
+          <p>
+            {room.players.length} de {MAX_PLAYERS}
+          </p>
+        </header>
+        <ul className="labels">
           {room.players.map((p) => (
             <PlayerLabel
               key={p.id}
@@ -93,7 +96,7 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
         </ul>
       </section>
 
-      <Envelope>
+      <Sheet>
         {isHost ? (
           <>
             <ModePicker value={config.mode} onChange={(mode) => update({ mode })} />
@@ -107,27 +110,27 @@ export function LobbyScreen({ game }: { game: SnapGame }) {
             />
             <RangeField
               id="round-duration"
-              label="Cada una"
+              label="Tiempo por ronda"
               min={3}
               max={15}
               unit=" s"
               value={Math.round(config.roundDurationMs / 1000)}
               onChange={(seconds) => update({ roundDurationMs: seconds * 1000 })}
             />
-            <Button look="sun" onClick={game.startGame} disabled={!canStart || !connected}>
+            <Button onClick={game.startGame} disabled={!canStart || !connected}>
               {canStart ? "Empezar" : "Falta alguien más"}
             </Button>
           </>
         ) : (
           <>
-            <p className="envelope-lead">{describeConfig(room.config)}</p>
-            <p>Empieza cuando {host?.name ?? "el anfitrión"} quiera.</p>
+            <h2>{describeConfig(room.config)}</h2>
+            <p className="lead">{host?.name ?? "El anfitrión"} empieza cuando estéis todos.</p>
           </>
         )}
-        <Button look="plain" onClick={game.leaveRoom}>
+        <Button look="quiet" onClick={game.leaveRoom}>
           Salir de la sala
         </Button>
-      </Envelope>
+      </Sheet>
     </main>
   );
 }

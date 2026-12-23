@@ -264,7 +264,10 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
         // La carpeta guardada puede haberse movido o borrado.
         savedDirRef.current = null;
         if (runRef.current !== run) return;
-        setState({ ...INITIAL_STATE, message: "No se pudo leer esa carpeta. Elígela otra vez." });
+        setState({
+          ...INITIAL_STATE,
+          message: "No se ha podido leer la carpeta. Selecciónala de nuevo.",
+        });
       }
     },
     [build],
@@ -281,7 +284,7 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
         if (runRef.current !== run) return;
         if (access === "denied" || access === "blocked") {
           if (ask) {
-            const message = "Sin permiso no se pueden sacar tus fotos.";
+            const message = "Sin permiso no podemos sacar tus fotos.";
             setState({ ...INITIAL_STATE, access, message });
           }
           return;
@@ -292,7 +295,10 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
         await build(true);
       } catch {
         if (runRef.current !== run || !ask) return;
-        setState({ ...INITIAL_STATE, message: "No se pudo abrir la galería. Prueba otra vez." });
+        setState({
+          ...INITIAL_STATE,
+          message: "No se ha podido abrir la galería. Inténtalo de nuevo.",
+        });
       }
     },
     [build],
@@ -307,7 +313,7 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
     } catch (error) {
       // Cerrar el selector no es un fallo: se queda todo como estaba.
       if (error instanceof DOMException && error.name === "AbortError") return;
-      setState({ ...INITIAL_STATE, message: "No se pudo abrir la carpeta. Prueba con otra." });
+      setState({ ...INITIAL_STATE, message: "No se ha podido abrir la carpeta. Selecciona otra." });
       return;
     }
     savedDirRef.current = dir;
@@ -323,7 +329,7 @@ export function usePhotoPool({ size, mode, players }: PhotoPoolOptions): PhotoPo
     const permission = await saved.requestPermission({ mode: "read" }).catch(() => "denied");
     if (permission === "granted") return readFolder(saved);
     savedDirRef.current = null;
-    setState({ ...INITIAL_STATE, message: "Sin permiso no se pueden sacar tus fotos." });
+    setState({ ...INITIAL_STATE, message: "Sin permiso no podemos sacar tus fotos." });
   }, [reach, readGallery, changeFolder, readFolder]);
 
   const addFiles = useCallback(

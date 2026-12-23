@@ -61,3 +61,10 @@ export function scoreFor(correct: boolean, remainingMs: number, roundDurationMs:
   const bonus = Math.round((clamped / roundDurationMs) * SPEED_MAX_BONUS);
   return BASE_CORRECT + bonus;
 }
+
+/** Todos los que comparten la puntuación más alta; nadie gana con cero puntos. */
+export function championsOf(standings: { playerId: string; score: number }[]): string[] {
+  const best = Math.max(0, ...standings.map((p) => p.score));
+  if (best === 0) return [];
+  return standings.filter((p) => p.score === best).map((p) => p.playerId);
+}

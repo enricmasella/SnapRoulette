@@ -10,20 +10,21 @@
         android:pivotY="54"
         android:rotation="-9">
         <path
-            android:fillColor="#A88126"
-            android:pathData="M41,37h36v44h-36z" />
+            android:fillColor="#2A0A14"
+            android:fillAlpha="0.26"
+            android:pathData="M38,33h36v44h-36z" />
         <path
-            android:fillColor="#FBFAF6"
+            android:fillColor="#FFF7F0"
             android:pathData="M35,30h36v44h-36z" />
         <path
-            android:fillColor="#26386F"
+            android:fillColor="#5A0F28"
             android:pathData="M39.5,34.500h27v35h-27z" />
         <path
             android:pathData="M47.200,47.700a5.800,5.800 0 1 1 8.500,5.200c-1.800,0.950 -2.700,1.900 -2.700,3.800v1.100"
             android:strokeWidth="4.200"
-            android:strokeColor="#FBFAF6" />
+            android:strokeColor="#FFF7F0" />
         <path
-            android:fillColor="#FBFAF6"
+            android:fillColor="#FFF7F0"
             android:pathData="M50.900,60.800h4.200v4.200h-4.200z" />
     </group>
 </vector>

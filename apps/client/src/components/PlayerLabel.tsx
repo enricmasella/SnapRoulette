@@ -26,13 +26,14 @@ export function PlayerLabel({ player, isMe, onKick }: PlayerLabelProps) {
     return () => window.clearTimeout(timer);
   }, [armed]);
 
-  const note = !player.connected ? "sin conexión" : player.isHost ? "anfitrión" : null;
+  const status = !player.connected ? "Sin conexión" : player.isHost ? "Anfitrión" : null;
+  const notes = [isMe ? "Tú" : null, status].filter(Boolean).join(" · ");
   return (
     <li className={`label ${player.connected ? "" : "label-away"}`}>
-      <span className="label-name">{player.name}</span>
-      {(isMe || note !== null) && (
-        <span className="label-note">{[isMe ? "tú" : null, note].filter(Boolean).join(", ")}</span>
-      )}
+      <span className="label-text">
+        <span className="label-name">{player.name}</span>
+        {notes.length > 0 && <span className="label-note">{notes}</span>}
+      </span>
       {onKick !== undefined && (
         <button
           type="button"
@@ -44,8 +45,13 @@ export function PlayerLabel({ player, isMe, onKick }: PlayerLabelProps) {
         </button>
       )}
       {armed && (
-        <button type="button" className="label-confirm" onClick={onKick}>
-          ¿Echar a {player.name}?
+        <button
+          type="button"
+          className="label-confirm"
+          aria-label={`Sí, echar a ${player.name}`}
+          onClick={onKick}
+        >
+          ¿Echar?
         </button>
       )}
     </li>

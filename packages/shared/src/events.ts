@@ -138,9 +138,13 @@ export const gameResultPayloadSchema = z.object({
       name: z.string(),
       avatar: z.string(),
       score: z.number().int(),
+      /** Aciertos, de las rondas en las que la foto era de otra persona. */
+      hits: z.number().int().nonnegative(),
+      turns: z.number().int().nonnegative(),
     }),
   ),
-  championId: z.string(),
+  /** Todos los que comparten la puntuación más alta; vacío si nadie ha puntuado. */
+  championIds: z.array(z.string()),
 });
 export type GameResultPayload = z.infer<typeof gameResultPayloadSchema>;
 

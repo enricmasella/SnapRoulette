@@ -1,25 +1,25 @@
 # SnapRoulette
 
-Un juego rápido para picarte con tus amigos: cada uno conecta su móvil a la misma sala, el juego saca al azar unas cuantas fotos o vídeos de su galería, y se mezclan todas. En cada ronda sale una en pantalla y tienes pocos segundos para adivinar de quién es. Cuanto más rápido aciertes, más puntos sumas.
+Juego de fotos en grupo para el móvil. Cada jugador se conecta a la misma sala y el juego elige al azar varias fotos o vídeos de su galería. En cada ronda aparece uno en pantalla y hay unos segundos para votar de quién es. Los aciertos rápidos valen más puntos.
 
-## Cómo va una partida
+## Desarrollo de una partida
 
 1. Creas una sala o entras con un código de 5 letras (o pasando directamente el enlace de la sala).
-2. Eliges qué entra en juego: solo fotos, solo vídeos o modo mixto, y cuántas rondas queréis.
-3. Cada jugador da acceso a sus fotos y el juego le saca unas al azar. Si no le convencen, saca otras distintas (todas, no de una en una); cuando se las queda, se suben.
-4. Empieza la partida: sale una foto en la mesa y la lanzas hacia el nombre de su dueño, o tocas el nombre, antes de que se acabe el tiempo.
-5. Al terminar, el anfitrión pulsa "Otra partida" y volvéis todos a la sala. Ahí puede cambiar el modo, las rondas y su duración, y también puede entrar quien llegó tarde.
+2. El anfitrión elige el contenido (fotos, vídeos o ambos), el número de rondas y el tiempo por ronda.
+3. Cada jugador da acceso a sus fotos y el juego elige una selección al azar. Puede repetir el sorteo completo, no foto a foto. Al confirmarla, se envía.
+4. En cada ronda se vota pulsando un nombre o arrastrando la foto hacia él. Después se muestra la foto con el voto, los puntos y el total de cada jugador.
+5. Al terminar aparece la clasificación. Quienes empatan a puntos comparten puesto. El anfitrión puede iniciar una nueva partida, con otros ajustes y con jugadores nuevos.
 
-## Cómo está montado
+## Estructura
 
 El proyecto es un monorepo con TypeScript dividido en tres partes:
 
 - `packages/shared`: los tipos, esquemas de Zod y los eventos que viajan por Socket.IO.
 - `apps/server`: servidor con Node.js y Socket.IO. Lleva el estado de las salas, los turnos, las puntuaciones y guarda las fotos en memoria mientras dura la partida.
-- `apps/client`: web hecha con React y Vite, pensada para usarse cómoda en el móvil. Las fotos se mueven con muelles propios (`src/lib/spring.ts`), fuera de React.
-- `tools/`: un bot en Node para simular jugadores y probar partidas en local sin necesitar cuatro teléfonos a la vez.
+- `apps/client`: web hecha con React y Vite, pensada para el móvil. Las fotos se mueven con muelles propios (`src/lib/spring.ts`), fuera de React.
+- `tools/`: un bot en Node para simular jugadores y probar partidas en local sin necesitar varios teléfonos.
 
-## Ponerlo a rodar en local
+## Desarrollo en local
 
 Necesitas Node.js 20 o superior.
 
@@ -31,7 +31,7 @@ npm install
 npm run dev
 ```
 
-Entras en `http://localhost:5173` y ya puedes crear sala o unirte.
+La web queda en `http://localhost:5173`.
 
 Otros comandos habituales:
 
@@ -42,10 +42,10 @@ npm run lint
 # Comprobar tipos en todo el proyecto
 npm run typecheck
 
-# Correr los tests
+# Ejecutar los tests
 npm test
 
-# Meter un bot a una sala para probar
+# Añadir un bot a una sala para probar
 npm run bot -- CODIGO
 ```
 

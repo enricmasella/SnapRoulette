@@ -1,5 +1,6 @@
 import type {
   ClientToServerEvents,
+  GameResultPayload,
   RoomState,
   ServerToClientEvents,
   UploadedItem,
@@ -109,8 +110,10 @@ function createHarness(rounds = 3): Harness {
   return { manager, store, events, host, guest, code };
 }
 
-/** 3 rondas de 3 s con su revelado de 3 s, más margen. */
-const FULL_GAME_MS = 20_000;
+/** El revelado con dos jugadores. */
+const REVEAL_MS = 3_900;
+/** 3 rondas de 3 s con su revelado, más margen. */
+const FULL_GAME_MS = 25_000;
 /** Más que cualquier margen de reconexión del servidor. */
 const GRACE_OVER_MS = 200_000;
 
@@ -368,11 +371,42 @@ describe("RoomManager", () => {
     const harness = createHarness();
     startPlaying(harness);
     // Tres rondas agotando el tiempo, con dos pausas en medio.
-    vi.advanceTimersByTime(3 * 3_250 + 2 * 3_000);
+    vi.advanceTimersByTime(3 * 3_250 + 2 * REVEAL_MS);
     expect(harness.events.filter((e) => e.event === "round_reveal")).toHaveLength(3);
     expect(lastRoomState(harness.events).phase).toBe("playing");
-    vi.advanceTimersByTime(3_000);
+    vi.advanceTimersByTime(REVEAL_MS);
     expect(lastRoomState(harness.events).phase).toBe("results");
+  });
+
+  it("cuenta los aciertos de cada uno sobre las fotos ajenas, y empieza de cero en la revancha", () => {
+    const harness = createHarness();
+    const { manager, host, guest, events } = harness;
+    startPlaying(harness);
+    const ids = [host, guest].map((s) => credentialsOf(s).playerId);
+    const owned = new Map<string, number>();
+    for (let round = 0; round < 3; round += 1) {
+      const owner = events.filter((e) => e.event === "you_are_owner").at(-1)?.target;
+      const ownerIndex = owner === host.id ? 0 : 1;
+      const ownerId = ids[ownerIndex] ?? "";
+      owned.set(ownerId, (owned.get(ownerId) ?? 0) + 1);
+      for (const socket of [host, guest]) {
+        manager.guess(socket, { roundIndex: round, guessedPlayerId: ownerId });
+      }
+      vi.advanceTimersByTime(REVEAL_MS + 500);
+    }
+    const result = events.find((e) => e.event === "game_result")?.payload as GameResultPayload;
+    for (const p of result.standings) {
+      const others = 3 - (owned.get(p.playerId) ?? 0);
+      expect(p).toMatchObject({ hits: others, turns: others });
+    }
+
+    manager.playAgain(host);
+    startPlaying(harness);
+    vi.advanceTimersByTime(FULL_GAME_MS);
+    const rematch = events.filter((e) => e.event === "game_result").at(-1)
+      ?.payload as GameResultPayload;
+    expect(rematch.standings.map((p) => p.hits)).toEqual([0, 0]);
+    expect(rematch.standings.reduce((sum, p) => sum + p.turns, 0)).toBe(3);
   });
 
   it("al salir en pools libera el sitio en el acto y devuelve al lobby", () => {
@@ -503,7 +537,7 @@ describe("RoomManager", () => {
     const harness = createHarness();
     const { manager, host, events } = harness;
     manager.startPools(host);
-    expect(() => manager.startWithoutPending(host)).toThrow(/Acepta antes/);
+    expect(() => manager.startWithoutPending(host)).toThrow(/Confirma antes/);
     uploadPool(manager, host, photoItems(lastRoomState(events).poolSize ?? 0));
     manager.acceptPool(host);
     expect(() => manager.startWithoutPending(host)).toThrow(/al menos 2/);

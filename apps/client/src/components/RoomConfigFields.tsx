@@ -3,7 +3,7 @@ import type { GameMode, RoomConfig } from "@snaproulette/shared";
 const MODES: { mode: GameMode; label: string }[] = [
   { mode: "photos", label: "Fotos" },
   { mode: "videos", label: "Vídeos" },
-  { mode: "mixed", label: "Las dos cosas" },
+  { mode: "mixed", label: "Todo" },
 ];
 
 /** «Fotos y vídeos, 10 rondas de 5 segundos» */
@@ -21,18 +21,20 @@ export function ModePicker({
 }) {
   return (
     <fieldset className="modes">
-      <legend className="sr-only">Qué entra en juego</legend>
-      {MODES.map(({ mode, label }) => (
-        <label key={mode}>
-          <input
-            type="radio"
-            name="mode"
-            checked={value === mode}
-            onChange={() => onChange(mode)}
-          />
-          {label}
-        </label>
-      ))}
+      <legend>¿Con qué jugáis?</legend>
+      <div>
+        {MODES.map(({ mode, label }) => (
+          <label key={mode}>
+            <input
+              type="radio"
+              name="mode"
+              checked={value === mode}
+              onChange={() => onChange(mode)}
+            />
+            {label}
+          </label>
+        ))}
+      </div>
     </fieldset>
   );
 }
@@ -51,6 +53,10 @@ export function RangeField({ id, label, min, max, value, unit = "", onChange }: 
   return (
     <div className="range">
       <label htmlFor={id}>{label}</label>
+      <output htmlFor={id}>
+        {value}
+        {unit}
+      </output>
       <input
         id={id}
         type="range"
@@ -59,10 +65,6 @@ export function RangeField({ id, label, min, max, value, unit = "", onChange }: 
         value={value}
         onChange={(event) => onChange(Number(event.target.value))}
       />
-      <output htmlFor={id}>
-        {value}
-        {unit}
-      </output>
     </div>
   );
 }
